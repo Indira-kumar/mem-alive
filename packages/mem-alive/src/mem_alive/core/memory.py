@@ -1,7 +1,7 @@
 """One async write and retrieval path for all memory types."""
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from functools import partial
 from typing import get_args
@@ -140,8 +140,13 @@ class Memory:
         memory_type: MemoryType | None = None,
         *,
         threshold: float = 0.3,
+        relevance_filter: Callable[[str, list[str]], Awaitable[list[bool]]] | None = None,
     ) -> list[Hit]:
-        """Return at most top_k positive matches across all eligible kinds."""
+        """Rank up to top_k matches, optionally filtering the shortlist.
+
+        The async filter receives the query and ranked texts. Return one boolean
+        per text in order. Rejected hits are not replaced. Errors propagate.
+        """
         if memory_type is not None and memory_type not in get_args(MemoryType):
             raise ValueError("Unknown memory type")
         filters = snapshot_scope(namespace, metadata)
@@ -156,7 +161,17 @@ class Memory:
         )
         query = Query(namespace, text, await self._vector(text), filters, memory_type, top_k)
         records = await self._db.candidates(query)
-        return await asyncio.to_thread(rank, query, records, threshold)
+        hits = await asyncio.to_thread(rank, query, records, threshold)
+        if relevance_filter is None or not hits:
+            return hits
+        keep = await relevance_filter(text, [hit.content for hit in hits])
+        if (
+            not isinstance(keep, list)
+            or len(keep) != len(hits)
+            or not all(isinstance(flag, bool) for flag in keep)
+        ):
+            raise ValueError("relevance_filter must return one boolean per hit")
+        return [hit for hit, accepted in zip(hits, keep) if accepted]
 
     async def get(self, namespace: str, memory_id: str) -> Record | None:
         """Read one stored snapshot by the id returned from remember."""
