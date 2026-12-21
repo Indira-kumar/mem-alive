@@ -136,6 +136,7 @@ class AgentMemory:
             raise ValueError("infer must be a boolean")
         validate_messages(messages, infer=infer)
         messages = [message.copy() for message in messages]
+        generation = await self.db.purge_generation(namespace)
         async with self._write_lock(namespace):
             revision = await self.db.revision(namespace)
             summary = await self.db.get_summary(namespace)
@@ -181,6 +182,7 @@ class AgentMemory:
                 superseded + writes,
                 [],
                 namespace_revision=(namespace, revision),
+                purge_generation=(namespace, generation),
                 messages=messages,
                 context_namespace=namespace,
                 summary=summary,
@@ -242,10 +244,13 @@ class AgentMemory:
     async def update(self, memory_id: str, content: str, namespace: str) -> dict:
         namespace = require_text(namespace, "namespace")
         validate_text(content, "content")
+        generation = await self.db.purge_generation(namespace)
         async with self._write_lock(namespace):
             record = await self.db.get_memory_by_id(namespace, memory_id)
             if record is None:
                 raise KeyError(memory_id)
+            if memory_id.startswith("outcome:"):
+                raise ValueError("Verified procedures require a new key when the steps change")
             vector = (await self._embed([content]))[0]
             updated = replace(
                 record,
@@ -257,11 +262,21 @@ class AgentMemory:
                 updated_at=datetime.now(timezone.utc),
             )
             entities = await self._entity_links([updated])
-            await self.db.apply_changes([updated], [], expected=[record], entities=entities)
+            await self.db.apply_changes(
+                [updated],
+                [],
+                expected=[record],
+                entities=entities,
+                purge_generation=(namespace, generation),
+            )
             return serialize(updated)
 
     async def delete(self, memory_id: str, namespace: str) -> None:
         await self.db.delete(require_text(namespace, "namespace"), memory_id)
+
+    async def purge_namespace(self, namespace: str) -> None:
+        """Erase this scope's memories, history, entity links and conversation context."""
+        await self.db.purge_namespace(namespace)
 
     async def history(self, memory_id: str, namespace: str) -> builtins.list[dict]:
         return await self.db.history(require_text(namespace, "namespace"), memory_id)

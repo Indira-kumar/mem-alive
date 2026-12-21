@@ -1,22 +1,37 @@
 """Process-local storage. Each operation is atomic within a single event loop."""
 
 import asyncio
+import hashlib
 from copy import deepcopy
 
 from ..embedding.embedding_provider import unit
-from ..schema.memory_schema import Memory, Query, SearchResult
+from ..schema.memory_schema import Memory, Query, SearchResult, require_text
+from .storage_backend_interface import ConcurrentWriteError
 
 
 class InMemoryBackend:
     def __init__(self) -> None:
         self._records: dict[tuple[str, str], Memory] = {}
         self._dimension: int | None = None
+        self._generations: dict[bytes, int] = {}
 
     def _check_dimension(self, vector: list[float] | None) -> None:
         if self._dimension is not None and len(vector or []) != self._dimension:
             raise ValueError("Embedding dimension differs from the index")
 
-    async def upsert(self, memory: Memory) -> None:
+    async def purge_generation(self, namespace: str) -> int:
+        return self._generations.get(hashlib.sha256(namespace.encode()).digest(), 0)
+
+    async def purge_namespace(self, namespace: str) -> None:
+        """Erase all snapshots in this scope and invalidate pending writes."""
+        require_text(namespace, "namespace")
+        key = hashlib.sha256(namespace.encode()).digest()
+        self._generations[key] = self._generations.get(key, 0) + 1
+        self._records = {k: record for k, record in self._records.items() if k[0] != namespace}
+
+    async def upsert(self, memory: Memory, *, generation: int | None = None) -> None:
+        if generation is not None and await self.purge_generation(memory.namespace) != generation:
+            raise ConcurrentWriteError("Namespace was purged during the write")
         if memory.vector is not None:
             unit(memory.vector)
         self._check_dimension(memory.vector)

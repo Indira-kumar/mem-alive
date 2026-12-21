@@ -93,7 +93,22 @@ async def evaluate(path: Path) -> dict[str, bool]:
                 for record in (a, b)
             ]
         )
+        other = replace(original, namespace="other")
+        await db.upsert(other)
+        await db.apply_changes([a], [], entities={a.id: [("pytest", [1, 0])]})
+        await db.purge_namespace("billing")
+    async with SQLiteBackend(path) as db:
+        erased = (
+            not await db.list_memories("billing")
+            and not await db.history("billing", original.id)
+            and not await db.history("billing", a.id)
+            and not await db.recent_messages("billing")
+            and not await db.entity_search("billing", [1, 0])
+            and not await db.get_summary("billing")
+            and await db.get_memory_by_id("other", other.id) == other
+        )
     return {
+        "purge_survives_restart": erased,
         "restart_durability": durability,
         "project_isolation": isolation,
         "corrected_preference_only": correction,

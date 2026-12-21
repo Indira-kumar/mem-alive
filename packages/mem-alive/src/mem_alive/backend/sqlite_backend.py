@@ -5,24 +5,22 @@ selected namespace. This deliberately favors correctness over approximate search
 """
 
 import asyncio
+import hashlib
 import json
 import math
 import sqlite3
 import threading
 from collections import Counter
-from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 from ..embedding.embedding_provider import unit as normalize
-from ..schema.memory_schema import Memory, Query, SearchResult, matches_metadata
+from ..schema.memory_schema import Memory, Query, SearchResult, matches_metadata, require_text
+from .codec import decode, encode
+from .storage_backend_interface import ConcurrentWriteError as ConcurrentWriteError
 
 T = TypeVar("T")
-
-
-class ConcurrentWriteError(RuntimeError):
-    """A reconciled memory changed before its mutation plan could commit."""
 
 
 class SQLiteBackend:
@@ -142,31 +140,6 @@ class SQLiteBackend:
     async def __aexit__(self, exc_type, exc_value, traceback) -> None:
         await self.aclose()
 
-    @staticmethod
-    def _encode(memory: Memory) -> str:
-        if not memory.id or not memory.namespace or not memory.content.strip():
-            raise ValueError("Memory id, namespace, and content must be nonempty")
-        if memory.memory_type not in {"semantic", "episodic", "procedural"}:
-            raise ValueError("Unknown memory type")
-        if memory.vector is not None:
-            normalize(memory.vector)
-        payload = asdict(memory)
-        for key in ("created_at", "updated_at"):
-            timestamp = payload[key]
-            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
-                raise ValueError("Memory timestamps must be timezone-aware")
-            payload[key] = timestamp.isoformat()
-        if not isinstance(memory.metadata, dict):
-            raise ValueError("Memory metadata must be an object")
-        return json.dumps(payload, allow_nan=False, sort_keys=True)
-
-    @staticmethod
-    def _decode(payload: str) -> Memory:
-        values = json.loads(payload)
-        for key in ("created_at", "updated_at"):
-            values[key] = datetime.fromisoformat(values[key])
-        return Memory(**values)
-
     def _check_dimension(self, dimension: int, *, initialize: bool = False) -> None:
         row = self._db.execute("SELECT value FROM settings WHERE key='dimension'").fetchone()
         if row is not None and row[0] != dimension:
@@ -174,11 +147,42 @@ class SQLiteBackend:
         if row is None and initialize:
             self._db.execute("INSERT INTO settings VALUES ('dimension', ?)", (dimension,))
 
-    def _revision(self, namespace: str) -> int:
-        row = self._db.execute(
-            "SELECT revision FROM revisions WHERE namespace=?", (namespace,)
+    @staticmethod
+    def _purge_key(namespace: str) -> str:
+        return "purge:" + hashlib.sha256(namespace.encode()).hexdigest()
+
+    def _versions(self, namespace: str) -> tuple[int, int]:
+        # Read both counters in a single snapshot, including across connections.
+        return self._db.execute(
+            "SELECT COALESCE((SELECT value FROM settings WHERE key=?),0), "
+            "COALESCE((SELECT revision FROM revisions WHERE namespace=?),0)",
+            (self._purge_key(namespace), namespace),
         ).fetchone()
-        return row[0] if row else 0
+
+    def _revision(self, namespace: str) -> int:
+        return sum(self._versions(namespace))
+
+    async def purge_generation(self, namespace: str) -> int:
+        """Fence pending portable writes without serializing unrelated appends."""
+        return await self._run(lambda: self._versions(namespace)[0])
+
+    async def purge_namespace(self, namespace: str) -> None:
+        """Erase a whole scope atomically, retaining only a digest and revision offset."""
+        require_text(namespace, "namespace")
+
+        def purge() -> None:
+            with self._db:
+                self._db.execute("BEGIN IMMEDIATE")
+                # A reused namespace must never satisfy a pre-purge revision check.
+                self._db.execute(
+                    "INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                    (self._purge_key(namespace), self._revision(namespace) + 1),
+                )
+                tables = ("entities", "memories", "history", "messages", "context", "revisions")
+                for table in tables:
+                    self._db.execute(f"DELETE FROM {table} WHERE namespace=?", (namespace,))
+
+        await self._run(purge)
 
     async def revision(self, namespace: str) -> int:
         """Return a mutation token to validate a later namespace reconciliation."""
@@ -194,6 +198,7 @@ class SQLiteBackend:
         context_namespace: str | None = None,
         summary: str | None = None,
         entities: dict[str, list[tuple[str, list[float]]]] | None = None,
+        purge_generation: tuple[str, int] | None = None,
     ) -> None:
         """Commit a complete mutation plan and its audit records atomically.
 
@@ -202,9 +207,9 @@ class SQLiteBackend:
         Supply a revision captured before reading candidates to reject phantom
         inserts as well as stale updates from another backend instance.
         """
-        encoded = [(m.namespace, m.id, len(m.vector or []), self._encode(m)) for m in upserts]
+        encoded = [(m.namespace, m.id, len(m.vector or []), encode(m)) for m in upserts]
         deletions = list(deletes)
-        snapshots = [(m.namespace, m.id, self._encode(m)) for m in (expected or [])]
+        snapshots = [(m.namespace, m.id, encode(m)) for m in (expected or [])]
         keys = [(ns, id) for ns, id, _, _ in encoded] + deletions
         if len(set(keys)) != len(keys):
             raise ValueError("A mutation batch may touch each memory only once")
@@ -239,6 +244,10 @@ class SQLiteBackend:
             with self._db:
                 self._db.execute("BEGIN IMMEDIATE")
                 changed: set[str] = set()
+                if purge_generation is not None:
+                    scope, generation = purge_generation
+                    if self._versions(scope)[0] != generation:
+                        raise ConcurrentWriteError("Namespace was purged during the write")
                 if namespace_revision is not None:
                     scope, revision = namespace_revision
                     if self._revision(scope) != revision:
@@ -247,7 +256,7 @@ class SQLiteBackend:
                     current = self._db.execute(
                         "SELECT payload FROM memories WHERE namespace=? AND id=?", (namespace, id)
                     ).fetchone()
-                    if current is None or self._encode(self._decode(current[0])) != snapshot:
+                    if current is None or encode(decode(current[0])) != snapshot:
                         raise ConcurrentWriteError("Memory changed during reconciliation; retry")
                 for namespace, id, dimension, payload in encoded:
                     self._check_dimension(dimension, initialize=True)
@@ -327,8 +336,9 @@ class SQLiteBackend:
             ),
         )
 
-    async def upsert(self, memory: Memory) -> None:
-        await self.apply_changes([memory], [])
+    async def upsert(self, memory: Memory, *, generation: int | None = None) -> None:
+        guard = (memory.namespace, generation) if generation is not None else None
+        await self.apply_changes([memory], [], purge_generation=guard)
 
     async def delete(self, namespace: str, id: str) -> None:
         await self.apply_changes([], [(namespace, id)])
@@ -338,7 +348,7 @@ class SQLiteBackend:
             row = self._db.execute(
                 "SELECT payload FROM memories WHERE namespace=? AND id=?", (namespace, id)
             ).fetchone()
-            return self._decode(row[0]) if row else None
+            return decode(row[0]) if row else None
 
         return await self._run(get)
 
@@ -365,7 +375,7 @@ class SQLiteBackend:
                 "AND (? IS NULL OR json_extract(payload, '$.metadata')=?) ORDER BY id LIMIT 1",
                 (namespace, digest, scope, scope),
             ).fetchone()
-            return self._decode(row[0]) if row else None
+            return decode(row[0]) if row else None
 
         return await self._run(get)
 
@@ -382,7 +392,7 @@ class SQLiteBackend:
                 "json_extract(payload, '$.updated_at') DESC, id LIMIT ?",
                 (namespace, limit),
             )
-            return [self._decode(row[0]) for row in rows]
+            return [decode(row[0]) for row in rows]
 
         return await self._run(read)
 
@@ -390,7 +400,7 @@ class SQLiteBackend:
         rows = self._db.execute(
             "SELECT payload FROM memories WHERE namespace=? ORDER BY id", (namespace,)
         )
-        memories = (self._decode(row[0]) for row in rows)
+        memories = (decode(row[0]) for row in rows)
         return [m for m in memories if matches_metadata(m.metadata, metadata)]
 
     async def inferred_facts(self, namespace: str, metadata: dict) -> list[Memory]:
