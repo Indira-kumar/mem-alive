@@ -1,10 +1,7 @@
 """One async write and retrieval path for all memory types."""
 
 import asyncio
-import heapq
 import json
-import math
-import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import get_args
@@ -12,10 +9,11 @@ from uuid import uuid4
 
 from ..backend.in_memory_backend import InMemoryBackend
 from ..backend.storage_backend_interface import StorageBackend
-from ..embedding.embedding_provider import EmbeddingProvider, unit, validate_vectors
+from ..embedding.embedding_provider import EmbeddingProvider, validate_vectors
 from ..schema.memory_schema import Hit, MemoryType, Query
 from ..schema.memory_schema import Memory as Record
 from ..sources import Extractor, Source, extract
+from .ranking import rank
 
 
 def _text(value: str, name: str) -> str:
@@ -34,51 +32,6 @@ def _scope(namespace: str, metadata: dict | None) -> dict:
     if snapshot != metadata:
         raise ValueError("metadata must round-trip as JSON with string keys")
     return snapshot
-
-
-def _tokens(text: str) -> set[str]:
-    return set(re.findall(r"\w+", text.casefold()))
-
-
-def _rank(query: Query, records: list[Record], threshold: float) -> list[Hit]:
-    terms = _tokens(query.text)
-    direction = unit(query.vector) if query.vector is not None else None
-    hits = []
-    for record in records:
-        if not query.matches(record):
-            continue
-        if direction is None:
-            words = _tokens(record.content)
-            score = (
-                len(terms & words) / math.sqrt(len(terms) * len(words)) if terms and words else 0
-            )
-        else:
-            if record.vector is None or len(record.vector) != len(direction):
-                raise ValueError("Embedding dimension differs from the index")
-            score = sum(a * b for a, b in zip(direction, unit(record.vector)))
-        if math.isclose(score, 1.0, abs_tol=1e-15, rel_tol=0):
-            score = 1.0
-        if score <= 0 or score < threshold:
-            continue
-        hits.append(
-            Hit(
-                record.id,
-                record.content,
-                record.memory_type,
-                record.namespace,
-                record.metadata,
-                record.created_at,
-                min(score, 1.0),
-                record.source,
-                record.media_type,
-            )
-        )
-
-    def order(hit: Hit) -> tuple[float, int, float, str]:
-        matches = len(terms & _tokens(hit.content)) if hit.memory_type == "procedural" else 0
-        return -hit.score, -matches, -hit.created_at.timestamp(), hit.id
-
-    return heapq.nsmallest(query.top_k, hits, key=order)
 
 
 class Memory:
@@ -162,13 +115,16 @@ class Memory:
         )
         query = Query(namespace, text, await self._vector(text), filters, memory_type, top_k)
         records = await self._db.candidates(query)
-        return await asyncio.to_thread(_rank, query, records, threshold)
+        return await asyncio.to_thread(rank, query, records, threshold)
 
     async def get(self, namespace: str, memory_id: str) -> Record | None:
         """Read one stored snapshot by the id returned from remember."""
-        return await self._db.get_memory_by_id(
+        record = await self._db.get_memory_by_id(
             _text(namespace, "namespace"), _text(memory_id, "id")
         )
+        if record is None or record.namespace != namespace or record.id != memory_id:
+            return None
+        return record
 
     async def forget(self, namespace: str, memory_id: str) -> None:
         """Remove a record from active recall. A backend may retain audit history."""

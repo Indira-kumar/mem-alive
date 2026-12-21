@@ -85,6 +85,16 @@ async def exercise(path: Path, embeddings: LocalEmbeddingProvider | None) -> dic
             and await memory.get("sam", choice) is not None
             and not await memory.recall("lee", "window seat", memory_type="semantic")
         )
+        if embeddings is None:
+            await memory.remember("semantic", "lee", "My favorite color is green.")
+            checks["question-words"] = not await memory.recall("lee", "What is my address?")
+            manual = await memory.remember(
+                "procedural",
+                "lee",
+                "Deposit the customs forms in the blue box at the main gate beside the entrance, "
+                "then collect the baggage receipt from the clerk before leaving the building.",
+            )
+            checks["long-note"] = [h.id for h in await memory.recall("lee", "customs")] == [manual]
         return checks
 
 

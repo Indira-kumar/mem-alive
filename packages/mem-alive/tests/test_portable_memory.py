@@ -116,3 +116,53 @@ async def test_dimension_change_fails_on_write_and_read(storage):
         await memory.remember("episodic", "ops", "reboot")
     with pytest.raises(ValueError, match="dimension"):
         await memory.recall("ops", "update")
+
+
+async def test_offline_search_ignores_question_words_and_finds_terms_in_long_notes():
+    memory = Memory()
+    await memory.remember("semantic", "lee", "My favorite color is green.")
+    manual = await memory.remember(
+        "procedural",
+        "lee",
+        "The dispatch manual says that the customs declaration forms must be deposited "
+        "in the blue box at the main gate beside the entrance.",
+    )
+    assert await memory.recall("lee", "What is my address?") == []
+    assert [h.id for h in await memory.recall("lee", "customs")] == [manual]
+
+
+@pytest.mark.parametrize("top_k", [-1, True, 0.5])
+async def test_invalid_limit_cannot_return_unbounded_context(top_k):
+    with pytest.raises(ValueError, match="top_k"):
+        await Memory().recall("ops", "incident", top_k=top_k)
+
+
+@pytest.mark.parametrize("threshold", [-0.01, 1.01, False, float("nan")])
+async def test_invalid_threshold_is_rejected(threshold):
+    with pytest.raises(ValueError, match="threshold"):
+        await Memory().recall("ops", "incident", threshold=threshold)
+
+
+async def test_foreign_backend_cannot_leak_unscoped_hits():
+    from mem_alive import Query, Record
+
+    class ExternalStore:
+        async def candidates(self, query: Query) -> list[Record]:
+            return [
+                Record("1", "private plans", None, {}, "semantic", "other"),
+                Record("2", "expired plans", None, {}, "semantic", "me", superseded=True),
+                Record("3", "public plans", None, {}, "semantic", "me"),
+            ]
+
+        async def get_memory_by_id(self, namespace: str, id: str) -> Record:
+            return Record(id, "private plans", None, {}, "semantic", "other")
+
+        async def upsert(self, memory: Record) -> None:
+            raise NotImplementedError
+
+        async def delete(self, namespace: str, id: str) -> None:
+            raise NotImplementedError
+
+    client = Memory(db=ExternalStore())
+    assert [h.id for h in await client.recall("me", "plans")] == ["3"]
+    assert await client.get("me", "1") is None

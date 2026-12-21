@@ -1,5 +1,6 @@
 """Process-local storage. Each operation is atomic within a single event loop."""
 
+import asyncio
 from copy import deepcopy
 
 from ..embedding.embedding_provider import unit
@@ -30,7 +31,9 @@ class InMemoryBackend:
 
     async def candidates(self, query: Query) -> list[Memory]:
         self._check_dimension(query.vector)
-        return [deepcopy(m) for m in self._records.values() if query.matches(m)]
+        # Upserts replace whole snapshots, so filtering and copying can run off-loop.
+        records = tuple(self._records.values())
+        return await asyncio.to_thread(lambda: [deepcopy(m) for m in records if query.matches(m)])
 
     async def search(
         self, namespace: str, vector: list[float], metadata: dict, top_k: int = 50
