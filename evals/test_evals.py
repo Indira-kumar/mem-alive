@@ -16,6 +16,7 @@ from evals.retrieval import summarize as summarize_retrieval
 
 def _gold_contract_run(case: dict) -> dict:
     """Build a fully linked adapter result to test the scorer in isolation."""
+
     def make_output(expect: dict) -> dict:
         """Create concrete evidence IDs from a checkpoint's gold sources."""
         evidence = {}

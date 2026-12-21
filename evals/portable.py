@@ -88,12 +88,13 @@ async def exercise(path: Path, embeddings: LocalEmbeddingProvider | None) -> dic
         if embeddings is None:
             await memory.remember("semantic", "lee", "My favorite color is green.")
             checks["question-words"] = not await memory.recall("lee", "What is my address?")
-            manual = await memory.remember(
-                "procedural",
-                "lee",
+            file = path.with_name("manual.txt")
+            file.write_text(
                 "Deposit the customs forms in the blue box at the main gate beside the entrance, "
                 "then collect the baggage receipt from the clerk before leaving the building.",
+                encoding="utf-8",
             )
+            manual = await memory.remember("procedural", "lee", await Source.from_file(file))
             checks["long-note"] = [h.id for h in await memory.recall("lee", "customs")] == [manual]
         return checks
 
