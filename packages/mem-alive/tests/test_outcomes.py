@@ -1,7 +1,14 @@
 from unittest.mock import AsyncMock
 
 import pytest
-from mem_alive import AgentMemory, ConcurrentWriteError, InMemoryBackend, Memory, SQLiteBackend
+from mem_alive import (
+    AgentMemory,
+    ConcurrentWriteError,
+    InMemoryBackend,
+    Memory,
+    ProcedureOutcome,
+    SQLiteBackend,
+)
 
 STEPS = "If the worker is stalled, restart it and verify queue progress."
 
@@ -41,6 +48,12 @@ async def test_outcomes_are_scoped_idempotent_and_bound_to_the_steps(store):
     }
     verified.metadata["attempts"].clear()
     assert (await record("4", False)).metadata["status"] == "established"
+    await client.remember("procedural", "ops", "Queue guidance", metadata=verified.metadata)
+    hits = await client.recall("ops", "queue")
+    assert {hit.content: hit.outcome for hit in hits} == {
+        STEPS: ProcedureOutcome("established", attempts=4, successes=2),
+        "Queue guidance": None,
+    }
     assert await client.get("other", first.id) is None
     await client.purge_namespace("ops")
     assert await client.get("ops", first.id) is None

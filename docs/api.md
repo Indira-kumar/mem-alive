@@ -150,7 +150,10 @@ async def after_delivery(memory: Memory, run_id: str, passed: bool):
 The first success creates a candidate. A second distinct success establishes
 it. Unfiltered recall includes candidates. Failures before the first success
 return `None`. Later failures remain visible in `metadata["attempts"]` without
-erasing prior evidence. The host verifies results and checks applicability.
+erasing prior evidence. For tracked procedures, `hit.outcome` exposes
+`status`, `attempts` and `successes` without individual attempt IDs. It is
+`None` for ordinary writes, even when they carry similarly named metadata.
+The host verifies results and checks applicability.
 Reusing a recorded attempt ID with a different outcome raises `ValueError`. Use a
 new key for changed steps. The returned record ID works with `get` and `forget`.
 SQLite rejects a concurrent change with `ConcurrentWriteError`. Recheck the

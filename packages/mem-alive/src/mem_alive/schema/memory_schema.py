@@ -79,6 +79,15 @@ class Query:
 
 
 @dataclass(frozen=True)
+class ProcedureOutcome:
+    """Aggregate evidence from record_outcome, without individual attempt IDs."""
+
+    status: Literal["candidate", "established"]
+    attempts: int
+    successes: int
+
+
+@dataclass(frozen=True)
 class Hit:
     """A scored, scoped result, without storage internals."""
 
@@ -91,6 +100,14 @@ class Hit:
     score: float
     source: str | None
     media_type: str
+
+    @property
+    def outcome(self) -> ProcedureOutcome | None:
+        """Distinguish tracked procedures from ordinary writes with arbitrary metadata."""
+        if self.memory_type != "procedural" or not self.id.startswith("outcome:"):
+            return None
+        attempts = self.metadata["attempts"]
+        return ProcedureOutcome(self.metadata["status"], len(attempts), sum(attempts.values()))
 
 
 @dataclass
