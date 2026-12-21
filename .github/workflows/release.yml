@@ -38,16 +38,7 @@ jobs:
           enable-cache: false
 
       - name: Verify package
-        run: |
-          uv run --locked --package mem-alive --all-extras --group dev pytest -q
-          uv run --locked --package mem-alive --all-extras --group dev ruff check .
-          uv run --locked --package mem-alive --all-extras --group dev ty check
-          uv run --locked --package mem-alive --all-extras --group dev python -m evals.core --strict
-          uv run --locked --package mem-alive --all-extras --group dev python -m evals.portable
-          uv run --locked --package mem-alive --all-extras --group dev python -m evals.sqlite
-          uv run --locked --package mem-alive --all-extras --group dev python -m evals.agent_memory
-          uv run --locked --package mem-alive --all-extras --group dev python -m evals.hybrid
-          uv run --locked --package mem-alive --all-extras --group dev python -m evals.mcp
+        run: bash scripts/verify.sh
 
       - name: Set release version and build
         env:
@@ -55,6 +46,9 @@ jobs:
         run: |
           uv version --package mem-alive --frozen "$RELEASE_VERSION"
           uv build --package mem-alive --no-sources
+
+      - name: Test the release wheel in an isolated environment
+        run: uv run --no-project --isolated --offline --with dist/*.whl python -I evals/portable.py
 
       - name: Upload distributions
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

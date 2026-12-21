@@ -492,7 +492,7 @@ source = { virtual = "." }
 
 [package.dev-dependencies]
 dev = [
-    { name = "mem-alive", extra = ["agent"] },
+    { name = "mem-alive", extra = ["api", "mcp"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
@@ -503,7 +503,7 @@ dev = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "mem-alive", extras = ["agent"], editable = "packages/mem-alive" },
+    { name = "mem-alive", extras = ["api", "mcp"], editable = "packages/mem-alive" },
     { name = "pytest" },
     { name = "pytest-asyncio", specifier = ">=1.4.0" },
     { name = "ruff" },

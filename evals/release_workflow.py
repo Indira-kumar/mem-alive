@@ -26,14 +26,19 @@ def evaluate() -> None:
         'test "$RELEASE_REF" = refs/heads/main',
         'uv version --package mem-alive --frozen "$RELEASE_VERSION"',
         "uv build --package mem-alive --no-sources",
-        "python -m evals.core --strict",
-        "python -m evals.portable",
+        "bash scripts/verify.sh",
+        "uv run --no-project --isolated --offline --with dist/*.whl python -I evals/portable.py",
         "needs: build",
         "environment: pypi",
         "id-token: write",
         "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1",
     ):
         assert requirement in workflow, f"Release workflow is missing: {requirement}"
+
+    assert workflow.index("--with dist/*.whl") < workflow.index("actions/upload-artifact@")
+    checks = (ROOT / "scripts/verify.sh").read_text()
+    for module in ("core --strict", "portable", "sqlite", "agent_memory", "hybrid", "mcp"):
+        assert f"python -m evals.{module}" in checks, f"Missing eval: {module}"
 
     with tempfile.TemporaryDirectory() as temporary_dir:
         checkout = Path(temporary_dir)

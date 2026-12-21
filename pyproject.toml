@@ -14,7 +14,7 @@ members = ["packages/*"]
 
 [dependency-groups]
 dev = [
-    "mem-alive[agent]",
+    "mem-alive[api,mcp]",
     "pytest",
     "pytest-asyncio>=1.4.0",
     "ruff",
