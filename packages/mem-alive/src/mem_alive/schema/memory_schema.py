@@ -8,6 +8,27 @@ from typing import Literal
 MemoryType = Literal["semantic", "episodic", "procedural"]
 
 
+def require_text(value: str, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be nonempty text")
+    return value
+
+
+def snapshot_scope(namespace: str, metadata: dict | None) -> dict:
+    require_text(namespace, "namespace")
+    if metadata is None:
+        return {}
+    if not isinstance(metadata, dict):
+        raise ValueError("metadata must be a JSON object")
+    try:
+        snapshot = json.loads(json.dumps(metadata, allow_nan=False))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("metadata must be a JSON object with finite values") from exc
+    if snapshot != metadata:
+        raise ValueError("metadata must round-trip as JSON with string keys")
+    return snapshot
+
+
 def matches_metadata(metadata: dict, filters: dict) -> bool:
     """JSON equality distinguishes booleans from numbers, including in nested fields."""
     return all(
@@ -34,6 +55,7 @@ class Memory:
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     source: str | None = None
     media_type: str = "text/plain"
+    inferred: bool = False
 
 
 @dataclass(frozen=True)

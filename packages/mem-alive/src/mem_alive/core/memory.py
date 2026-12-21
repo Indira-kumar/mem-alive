@@ -1,7 +1,6 @@
 """One async write and retrieval path for all memory types."""
 
 import asyncio
-import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import get_args
@@ -10,28 +9,10 @@ from uuid import uuid4
 from ..backend.in_memory_backend import InMemoryBackend
 from ..backend.storage_backend_interface import StorageBackend
 from ..embedding.embedding_provider import EmbeddingProvider, validate_vectors
-from ..schema.memory_schema import Hit, MemoryType, Query
+from ..schema.memory_schema import Hit, MemoryType, Query, require_text, snapshot_scope
 from ..schema.memory_schema import Memory as Record
 from ..sources import Extractor, Source, extract
 from .ranking import rank
-
-
-def _text(value: str, name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} must be nonempty text")
-    return value
-
-
-def _scope(namespace: str, metadata: dict | None) -> dict:
-    _text(namespace, "namespace")
-    if metadata is None:
-        return {}
-    if not isinstance(metadata, dict):
-        raise ValueError("metadata must be a JSON object")
-    snapshot = json.loads(json.dumps(metadata, allow_nan=False))
-    if snapshot != metadata:
-        raise ValueError("metadata must round-trip as JSON with string keys")
-    return snapshot
 
 
 class Memory:
@@ -49,7 +30,7 @@ class Memory:
         self._extractors = {kind.lower(): fn for kind, fn in (extractors or {}).items()}
 
     async def _content(self, source: Source) -> str:
-        return _text(await extract(source, self._extractors), "extracted text")
+        return require_text(await extract(source, self._extractors), "extracted text")
 
     async def _vector(self, text: str) -> list[float] | None:
         if self._embeddings is None:
@@ -69,8 +50,8 @@ class Memory:
         """Append a memory, or replace a caller-keyed slot within its namespace and kind."""
         if memory_type not in get_args(MemoryType):
             raise ValueError("Unknown memory type")
-        attributes = _scope(namespace, metadata)
-        identifier = str(uuid4()) if key is None else f"{memory_type}:{_text(key, 'key')}"
+        attributes = snapshot_scope(namespace, metadata)
+        identifier = str(uuid4()) if key is None else f"{memory_type}:{require_text(key, 'key')}"
         timestamp = occurred_at if occurred_at is not None else datetime.now(UTC)
         if not isinstance(timestamp, datetime) or timestamp.utcoffset() is None:
             raise ValueError("occurred_at must be timezone-aware")
@@ -103,7 +84,7 @@ class Memory:
         """Return at most top_k positive matches across all eligible kinds."""
         if memory_type is not None and memory_type not in get_args(MemoryType):
             raise ValueError("Unknown memory type")
-        filters = _scope(namespace, metadata)
+        filters = snapshot_scope(namespace, metadata)
         if type(top_k) is not int or top_k < 0:
             raise ValueError("top_k must be a nonnegative integer")
         if type(threshold) not in (float, int) or not 0 <= threshold <= 1:
@@ -120,7 +101,7 @@ class Memory:
     async def get(self, namespace: str, memory_id: str) -> Record | None:
         """Read one stored snapshot by the id returned from remember."""
         record = await self._db.get_memory_by_id(
-            _text(namespace, "namespace"), _text(memory_id, "id")
+            require_text(namespace, "namespace"), require_text(memory_id, "id")
         )
         if record is None or record.namespace != namespace or record.id != memory_id:
             return None
@@ -128,4 +109,4 @@ class Memory:
 
     async def forget(self, namespace: str, memory_id: str) -> None:
         """Remove a record from active recall. A backend may retain audit history."""
-        await self._db.delete(_text(namespace, "namespace"), _text(memory_id, "id"))
+        await self._db.delete(require_text(namespace, "namespace"), require_text(memory_id, "id"))
