@@ -4,7 +4,8 @@ These evals are the executable starting point for the [product contract](../docs
 
 | Layer | Corpus | Runner | Current status |
 | --- | --- | --- | --- |
-| Current-client core probes | Seven deterministic scenarios in `core.py` | `python -m evals.core` | Runs against `Memory` today. Five pass; two expose product gaps. |
+| Core recall | Seven fixed-vector probes | `python -m evals.core --strict` | Required for release. |
+| Portable client | Travel agent using SQLite across sessions | `python -m evals.portable` | Eleven offline checks. Add `--live` for nine with real embeddings. |
 | Future core contracts | Eleven event/evidence/state scenarios in `core_contracts.json` | `python -m evals.contracts RESULTS.json` | Scorer is ready; ingestion, evidence, inspect, and forget APIs do not exist yet. |
 | Retrieval quality | Seven held-out queries in `retrieval_cases.json` | `python -m evals.retrieval RESULTS.json` | Scorer is ready; a scoped retrieval adapter is needed. |
 | Coding agent outcome | Eight paired fresh-session scenarios in `coding_cases.json` | `python -m evals.coding RESULTS.json` | Scorer is ready; coding and host adapters plus task oracles are needed. |
@@ -15,13 +16,21 @@ The grader mutation tests run without models, services, or network:
 UV_CACHE_DIR=/tmp/mem-alive-uv-cache uv run --package mem-alive --group dev pytest -q evals
 ```
 
-Run the current-client diagnostic baseline:
+Run the portable client gates from the root.
 
 ```bash
-UV_CACHE_DIR=/tmp/mem-alive-uv-cache uv run --package mem-alive --group dev python -m evals.core
+uv run --locked --package mem-alive --group dev python -m evals.core --strict
+uv run --locked --package mem-alive --group dev python -m evals.portable
+python evals/release_workflow.py
 ```
 
-The command exits zero when it completes and prints a result for every case. Add `--strict` to make any failed product probe exit nonzero. A diagnostic run must not be described as a passing quality gate merely because its process exits zero.
+Use `--strict` in automation. Without it the core runner prints diagnostics and can exit successfully when a probe fails. The release dry run builds distributions in a temporary checkout and executes the offline portable eval against an isolated wheel install.
+
+With Ollama running locally and `embeddinggemma` installed, run
+`uv run --locked --package mem-alive --extra ollama python -m evals.portable --live`.
+The live run uses paraphrases for the three top-1 queries. Both modes use a
+fixture captioner for the image. Only the offline run checks English question
+words and a single term in a longer text file. See the [verification record](../docs/portable-memory.md).
 
 ## What each layer checks
 
@@ -74,15 +83,14 @@ Coding run example (one pair; the full file needs one pair per case):
 
 ## Baseline and next integration steps
 
-On **2026-10-18**, the deterministic current-client baseline was **5/7** passing. `similar-compatible-facts` missed one compatible fact because similarity alone superseded it. `federated-top-k` returned three contexts for `top_k=1`. These failures are retained as requirements for future work. The fixture and grader tests passed in **0.15 s** on this checkout. Fixed vectors do not measure real embedding retrieval quality.
+The original client scored **5/7** on 2026-10-18. The rewrite retains the required and allowed texts and the same result budgets. The replacement scenario now supplies a shared `service-db` key on the two writes. Unkeyed writes deliberately coexist, even with identical vectors. The current **7/7** measures explicit replacement, compatible fact retention and global ranking. It does not measure contradiction inference.
 
 The eleven core contracts, seven retrieval cases, and eight coding cases are *not* product-pass claims. They are scored corpus contracts awaiting adapters and, for coding, independently runnable task oracles. Implement the generic event/evidence API first, then map its output into the core contract format. Add a retrieval adapter and run repeated local-model baselines before proposing thresholds. Add coding and host adapters before running the paired agent study. Report failures by capture, extraction, reconciliation, indexing, candidate generation, ranking, delivery, or agent use. Keep observed model/configuration and run variance with every live baseline.
 
 ## Local agent memory candidate
 
-The new `AgentMemory` application service follows the owner-adopted video
-architecture (ADD-only capture). The legacy `Memory` baseline above remains a
-separate diagnostic and is not silently counted as passing.
+The optional `AgentMemory` service adds conversation extraction and hybrid ranking.
+These checks exercise the conversation path separately from portable recall.
 
 Run these with `uv run --package mem-alive --all-extras --group dev python -m`:
 

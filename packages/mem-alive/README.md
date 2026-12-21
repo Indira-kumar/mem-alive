@@ -1,141 +1,126 @@
 # mem-alive
 
-Local, persistent memory for agents, with an async Python API, MCP tools, and an
-optional HTTP adapter. Models run through Ollama or an OpenAI-compatible endpoint;
-SQLite keeps memories, entity vectors, recent context, and revision history on disk.
+Async memory for Python agents. Store facts, past events and procedures in
+one namespace and retrieve the best matches with one `recall()` call.
 
-This branch implements the architecture described in [Agent Memory EXPLAINED –
-Complete Architecture](https://www.youtube.com/watch?v=aYfZN8t6AQs). See the
-[design and acceptance record](https://github.com/Indira-kumar/mem-alive/blob/main/docs/local-agent-memory.md) for source references,
-verification evidence, and the remaining v1 release gates. This is a release
-candidate implementation, not a claim of full Mem0 product or SDK compatibility.
-
-## Run as an MCP server
-
-Install Python 3.11 or newer and Ollama, then prepare both local models:
-
-```sh
-ollama pull qwen3:8b
-ollama pull embeddinggemma
-pip install 'mem-alive[mcp]'
-mem-alive-mcp --db /absolute/path/memory.sqlite3 --namespace my-project
-```
-
-Until this branch is released, install from this checkout instead:
-`pip install './packages/mem-alive[mcp]'`.
-The database's parent directory must already exist. Use the same embedding model
-for the lifetime of a database; changing dimensions or the runtime's model name
-is rejected. Model weights and Ollama are separate from the Python package.
-
-Configure any client supporting MCP stdio, such as a coding agent, with:
-
-```json
-{
-  "mcpServers": {
-    "memory": {
-      "command": "mem-alive-mcp",
-      "args": [
-        "--db", "/absolute/path/memory.sqlite3",
-        "--namespace", "my-project"
-      ]
-    }
-  }
-}
-```
-
-Client configuration formats vary. The executable and arguments above are the
-server contract; register them through your client's MCP configuration. Tools:
-`add_memory`, `search_memories`, `get_memory`, `list_memories`, `update_memory`,
-`delete_memory`, and `memory_history`. The configured namespace is fixed; a tool
-caller cannot override it. Agent instructions must tell the agent when to save
-and search: installing tools alone does not capture every turn automatically.
-
-## Python
+Install with `python -m pip install mem-alive` on Python 3.11 or newer.
+The base package has no third-party runtime dependencies.
 
 ```python
 import asyncio
-from mem_alive.runtime import build_memory
+from mem_alive import Memory
 
 async def main():
-    async with build_memory("memory.sqlite3") as memory:
-        await memory.add(
-            [{"role": "user", "content": "This repository uses pytest."}],
-            namespace="my-project",
-            metadata={"user_id": "alice", "agent_id": "coding-agent"},
-        )
-        hits = await memory.search("How do I test this repository?", "my-project")
-        print(hits)
+    memory = Memory()
+    await memory.remember("semantic", "shop", "Billing uses PostgreSQL.", key="billing-db")
+    await memory.remember("episodic", "shop", "Billing timed out during migration.")
+    await memory.remember("procedural", "shop", "Back up billing before migration.")
+
+    hits = await memory.recall("shop", "billing migration", top_k=2)
+    for hit in hits:
+        print(hit.memory_type, hit.content, hit.score)
 
 asyncio.run(main())
 ```
 
-`AgentMemory` accepts injected `EmbeddingProvider`, `InferenceProvider`, and
-`SQLiteBackend` instances. `JSONInferenceProvider` supports Ollama and
-OpenAI-compatible chat APIs; a compatible schema-capable model is required.
-This lets a framework call memory at its own turn boundaries without a framework
-dependency. MCP and HTTP are adapters over this same service.
+Use `async with SQLiteBackend("memory.sqlite3") as db:` and `Memory(db=db)`
+for persistence. The host owns any database and provider it injects.
 
-## How memory works
+## Sources
 
-Ingestion loads the scoped summary, the last ten messages, recent memories, and
-memories related to the new turn. A model extracts facts, named entities, and an
-updated summary. Exact text is deduplicated by SHA-256. Memories, entity links,
-context, and audit changes commit in one transaction. Failures leave no partial
-capture. `infer=False` stores raw message text without model inference or entity
-extraction; embeddings are still required.
+Supply a string or a `Source` to either `remember` or `recall`. A source carries
+a payload, a bare media type and an optional URI. Built-in extractors accept
+UTF-8 text and JSON, including structured objects and encoded JSON. A URI is
+a label. The client never follows it.
 
-Ingestion is additive: a newly stated correction does not automatically erase an
-older memory. Use `update` or `delete` when replacing information explicitly.
-Updates regenerate embeddings, hashes, keyword tokens, and entity links.
+```python
+from mem_alive import Memory, Source
 
-Retrieval takes `max(4*K,60)` semantic candidates, then reranks those candidates
-using lemmatized BM25 and entity specificity. Keyword or entity matches cannot
-introduce additional memories. Results include scoring components. Namespace is
-a hard boundary; metadata filters narrow the candidate set within it.
-
-## HTTP and other integrations
-
-Install `mem-alive[api]`, construct a service, and pass it to
-`mem_alive.api.create_app(memory, namespace="my-project")`. Run that ASGI app with
-your preferred server. The adapter owns the service lifetime and provides
-`POST /memories`, `POST /memories/search`, scoped CRUD, and revision history.
-It supplies no authentication: bind to loopback or add authentication in the host.
-This is a mem-alive API, not a Mem0 wire-compatible replacement. Frameworks can
-use the Python API, HTTP, or their MCP integration; bundled Mem0-specific SDK
-adapters and its hosted dashboard are outside this implementation.
-
-## Data and operational limits
-
-All persistent state stays in the selected SQLite file (plus SQLite WAL files).
-The two vector collections are separate logical tables with exact cosine search;
-search scans the namespace and is intended for local collections, not a claim of
-ANN-scale throughput. English dictionary lemmatization is local and requires no
-model downloads. Other languages retain token search without morphological parity.
-
-Delete removes the active memory and entity links. Audit history retains prior
-content; it is not a secure-erasure API. Treat the database, summaries, and recent
-messages as private data. A namespace is a partition, not authentication. Separate
-untrusted users through separate service instances or an authenticated host.
-
-The original `Memory` three-store API remains for existing callers. It retains
-its earlier similarity-based supersession behavior; new applications should use
-`AgentMemory`. The older evals document this API's limitations separately.
-
-## Development and release
-
-```sh
-uv run --package mem-alive --all-extras --group dev pytest -q
-uv run --package mem-alive --all-extras --group dev ruff check .
-uv run --package mem-alive --all-extras --group dev ty check
-uv run --package mem-alive --all-extras --group dev python -m evals.sqlite
-uv run --package mem-alive --all-extras --group dev python -m evals.agent_memory
-uv run --package mem-alive --all-extras --group dev python -m evals.hybrid
-uv run --package mem-alive --all-extras --group dev python -m evals.mcp
-uv run --package mem-alive --all-extras --group dev python -m evals.agent_memory --live
-uv build --package mem-alive
+async def capture(memory: Memory, path: str, result: dict):
+    notes = await Source.from_file(path, media_type="text/markdown")
+    await memory.remember("semantic", "shop", notes)
+    event = Source(result, "application/json", uri="tool://deploy/42")
+    return await memory.remember("episodic", "shop", event, key="deploy-42")
 ```
 
-Scripted evals isolate persistence, pipeline, ranking, and transport behavior. They
-do not measure model quality. The live eval requires a running local model server
-and installed weights and must pass before declaring v1 production ready.
-Publishing remains an explicit maintainer action; see [releasing](https://github.com/Indira-kumar/mem-alive/blob/main/docs/releasing.md).
+Connect any other medium with an async function that returns searchable text.
+The host can supply a captioner, speech recognizer, document parser or an
+adapter for its own objects. The same extractor works on queries.
+
+```python
+from mem_alive import Memory, Source
+
+def voice_memory(speech_client) -> Memory:
+    async def transcript(source: Source) -> str:
+        return await speech_client.transcribe(source.data)
+
+    return Memory(extractors={"audio/wav": transcript})
+
+async def capture_call(speech_client, audio: bytes):
+    memory = voice_memory(speech_client)
+    call = Source(audio, "audio/wav", uri="calls://support/42")
+    await memory.remember("episodic", "support", call)
+    return await memory.recall("support", "refund")
+```
+
+Only extracted text, source reference, media type and record fields are
+persisted. Keep the originals in your own system. Unhandled formats and
+failed extractors raise before the write. Feed large inputs one chunk at a
+time, with a separate key and source locator for each chunk.
+`Source.from_file` reads the whole file.
+
+## Providers
+
+For semantic similarity, install `mem-alive[ollama]`, run Ollama locally and
+pull `embeddinggemma`. Use a fresh database for a different model or for
+switching between lexical and vector retrieval.
+
+```python
+from mem_alive import LocalEmbeddingProvider, Memory, SQLiteBackend
+
+async def search():
+    async with (
+        LocalEmbeddingProvider(model="embeddinggemma") as embeddings,
+        SQLiteBackend("vectors.sqlite3", embedding_model="embeddinggemma") as db,
+    ):
+        memory = Memory(embeddings, db)
+        await memory.remember("semantic", "lee", "I prefer a window seat.", key="seat")
+        return await memory.recall("lee", "Where do I like to sit on a flight?")
+```
+
+Bring another model by implementing
+`async embed(texts: list[str]) -> list[list[float]]`. Return one finite,
+nonzero vector per text, in order and with a consistent dimension.
+Neither protocol requires inheritance.
+
+A `StorageBackend` implements four async methods with the public `Record`
+and `Query` types.
+
+| Method | Contract |
+| --- | --- |
+| `upsert(memory)` | Atomically store a snapshot by namespace and ID. |
+| `get_memory_by_id(namespace, id)` | Return a detached record or `None`. |
+| `delete(namespace, id)` | Remove the scoped record if present. |
+| `candidates(query)` | Return a list of eligible snapshots. Filter with `query.matches(record)` before applying any candidate budget. |
+
+An index can use `query.vector` and `query.text` to narrow the pool. The client
+reranks it and applies one global limit. Both built-in stores scan exactly.
+
+## Recall and lifecycle
+
+- Use a host-controlled namespace for each isolation boundary. A namespace
+  partitions data. The host must authorize access.
+- `remember` returns the record ID. Unkeyed writes append. The same `key`
+  replaces the whole record in one namespace and kind, including metadata.
+  Supply a timezone-aware `occurred_at` for a past event.
+- `recall(namespace, search_query, metadata=None, top_k=5, memory_type=None, *, threshold=0.3)`
+  returns scored hits with content, type, ID, namespace, timestamp,
+  metadata, source and media type. Metadata filters require exact JSON
+  values for every requested key. A zero budget returns an empty list.
+- Without embeddings, matching uses word overlap. With embeddings, the score
+  is cosine similarity. Set a threshold appropriate to your data and model.
+- `get(namespace, memory_id)` reads the stored snapshot. `forget(namespace, memory_id)`
+  removes active data. SQLite keeps an audit history, including deleted text.
+
+For model-driven conversation extraction, MCP or HTTP, see the
+[integration guide](https://github.com/Indira-kumar/mem-alive/blob/main/docs/integrations.md).
