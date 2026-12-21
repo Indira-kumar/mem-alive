@@ -69,7 +69,23 @@ abstention. RAM and SQLite scan eligible records. The optional
 [LanceDB backend](indexed.md) narrows vector candidates before ranking.
 [Relevance filtering](retrieval.md) can drop shortlisted hits after ranking.
 
-## Verification on 2026-12-21
+## Application scopes on 2026-12-21
+
+`Memory.scope` binds the existing client to a host-selected namespace.
+It shares storage, validation and ranking with the explicit namespace API.
+`get_by_key` resolves the same type and key as a keyed write, so clients
+can read a known setting without reconstructing an internal ID or tuning
+a search threshold. Neither change needs a schema migration.
+
+The [platform eval](../evals/platform.py) passed 7/7 after reopening SQLite.
+It checks a travel preference correction, distinct lessons, fulfillment
+rules, filtering and isolation. The live portable eval passed 9/9 with
+`embeddinggemma` (85462619ee72) at threshold 0.3. The separate
+[coding product](../packages/mem-alive-coding/README.md) passed 9/9
+across four MCP processes. See [paired trials](outcomes.md) for results
+with an actual model choosing among workflows.
+
+## Earlier verification on 2026-12-21
 
 | Behavior | Evidence |
 | --- | --- |

@@ -12,7 +12,15 @@ from ..backend.in_memory_backend import InMemoryBackend
 from ..backend.sqlite_backend import SQLiteBackend
 from ..backend.storage_backend_interface import StorageBackend
 from ..embedding.embedding_provider import EmbeddingProvider, validate_vectors
-from ..schema.memory_schema import Hit, MemoryType, Query, require_text, snapshot_scope
+from ..schema.memory_schema import (
+    Hit,
+    MemoryType,
+    Query,
+    outcome_status,
+    require_text,
+    snapshot_scope,
+    tracked_outcome,
+)
 from ..schema.memory_schema import Memory as Record
 from ..sources import Extractor, Source, extract
 from .ranking import rank
@@ -122,14 +130,19 @@ class Memory:
             else await db.purge_generation(namespace)
         )
         record = await self.get(namespace, identifier)
+        vector = None
         if record is None:
             if not success:
                 return None
             vector = await self._vector(procedure)
             # Another coroutine may have written the first observation during embedding.
-            record = await self.get(namespace, identifier) or Record(
+            record = await self.get(namespace, identifier)
+        if record is None:
+            record = Record(
                 identifier, procedure, vector, {"attempts": {}}, "procedural", namespace
             )
+        elif record.memory_type != "procedural" or tracked_outcome(record.metadata) is None:
+            raise ValueError("Invalid stored procedure evidence")
         if record.content != procedure:
             raise ValueError("Use a new key when the procedure changes")
         attempts = record.metadata["attempts"]
@@ -138,7 +151,7 @@ class Memory:
                 raise ValueError("Conflicting result for an existing attempt")
             return record
         attempts[attempt_id] = success
-        record.metadata["status"] = "established" if sum(attempts.values()) >= 2 else "candidate"
+        record.metadata["status"] = outcome_status(sum(attempts.values()))
         record.updated_at = datetime.now(UTC)
         if isinstance(db, SQLiteBackend):
             await db.apply_changes([record], [], namespace_revision=(namespace, revision))

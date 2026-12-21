@@ -81,3 +81,12 @@ async def test_search_reports_host_evidence_without_leaking_raw_attempt_ids(tmp_
         assert candidate["status"] == "candidate"
         assert candidate["attempts"] == candidate["successes"] == 1
         assert "private-run" not in str(reply)
+
+
+def test_surrogate_pairs_cannot_alias_unicode_ids():
+    memory = Memory()
+    CodingMemory(memory, user="🦉", repository="🦉")
+    for key in ("user", "repository"):
+        ids = {"user": "🦉", "repository": "🦉", key: "\ud83e\udd89"}
+        with pytest.raises(ValueError):
+            CodingMemory(memory, user=ids["user"], repository=ids["repository"])

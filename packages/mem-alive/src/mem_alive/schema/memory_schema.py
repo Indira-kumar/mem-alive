@@ -87,6 +87,25 @@ class ProcedureOutcome:
     successes: int
 
 
+def outcome_status(successes: int) -> Literal["candidate", "established"]:
+    return "established" if successes >= 2 else "candidate"
+
+
+def tracked_outcome(metadata: dict) -> ProcedureOutcome | None:
+    """Imported records may lack evidence or contain inconsistent status labels."""
+    attempts = metadata.get("attempts")
+    if not isinstance(attempts, dict) or not all(
+        isinstance(key, str) and key.strip() and isinstance(value, bool)
+        for key, value in attempts.items()
+    ):
+        return None
+    successes = sum(attempts.values())
+    status = outcome_status(successes)
+    if not successes or metadata.get("status") != status:
+        return None
+    return ProcedureOutcome(status, len(attempts), successes)
+
+
 @dataclass(frozen=True)
 class Hit:
     """A scored, scoped result, without storage internals."""
@@ -106,8 +125,7 @@ class Hit:
         """Distinguish tracked procedures from ordinary writes with arbitrary metadata."""
         if self.memory_type != "procedural" or not self.id.startswith("outcome:"):
             return None
-        attempts = self.metadata["attempts"]
-        return ProcedureOutcome(self.metadata["status"], len(attempts), sum(attempts.values()))
+        return tracked_outcome(self.metadata)
 
 
 @dataclass

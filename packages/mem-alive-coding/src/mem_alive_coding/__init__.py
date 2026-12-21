@@ -12,6 +12,8 @@ class CodingMemory:
         for name, value in (("user", user), ("repository", repository)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be nonempty text")
+            # Reject surrogate code units that JSON would alias to a Unicode scalar.
+            value.encode("utf-8")
         # Encode components independently so delimiters in either ID cannot alias another scope.
         self.defaults = memory.scope(json.dumps(["coding", user], separators=(",", ":")))
         self.repository = memory.scope(

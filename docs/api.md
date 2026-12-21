@@ -142,9 +142,10 @@ async def after_delivery(memory: Memory, run_id: str, passed: bool):
         "shop", "glass-v1", "Wrap glass in two layers of padding before shipping.",
         attempt_id=run_id, success=passed,
     )
-    return await memory.recall(
+    hits = await memory.recall(
         "shop", "glass", {"status": "established"}, memory_type="procedural"
     )
+    return [hit for hit in hits if hit.outcome and hit.outcome.status == "established"]
 ```
 
 The first success creates a candidate. A second distinct success establishes
@@ -153,7 +154,9 @@ return `None`. Later failures remain visible in `metadata["attempts"]` without
 erasing prior evidence. For tracked procedures, `hit.outcome` exposes
 `status`, `attempts` and `successes` without individual attempt IDs. It is
 `None` for ordinary writes, even when they carry similarly named metadata.
-The host verifies results and checks applicability.
+Imported records with inconsistent counts or status return no outcome
+summary. Recording another attempt against malformed evidence raises
+`ValueError`. The host verifies results and checks applicability.
 Reusing a recorded attempt ID with a different outcome raises `ValueError`. Use a
 new key for changed steps. The returned record ID works with `get` and `forget`.
 SQLite rejects a concurrent change with `ConcurrentWriteError`. Recheck the

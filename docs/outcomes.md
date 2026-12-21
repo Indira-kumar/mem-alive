@@ -22,8 +22,9 @@ settings, seed and starting state apply to both arms of each pair.
 ## What the experiment tests
 
 The host translates [session A events](../evals/coding_cases.json) using
-explicit fixture annotations for scope, decision keys, trusted tool
-results and lookup topics. Agent claims alone are ignored. The
+the supplied event types and fixture-specific phrase matches for scope,
+decision keys and tool outcomes. The task family determines the lookup
+topic. Agent claims alone are ignored. The
 [coding product](../packages/mem-alive-coding/README.md) uses the portable
 client to store observations and independent outcomes in SQLite. After
 reopening, the host looks up a known topic for test order, formatting or
@@ -46,7 +47,17 @@ stalled and a healthy worker. The report records the chosen workflow,
 evidence, Ollama's prompt evaluation count and context per task. Retrieval
 timing includes opening SQLite and is measured once per case.
 
-## Local baseline on 2026-12-21
+## Coding product on 2026-12-21
+
+One fresh trial with Ollama 0.30.11 and `qwen3:4b` (359d7dd4bcda),
+temperature 0, seed 1 and thinking enabled completed all 16 calls.
+All eight memory-on tasks passed their artifact checks, compared with
+four memory-off tasks. All eight received exactly the expected context,
+including the empty result, with zero restatements or regressions.
+This trial tests a fixed task menu and explicit host mapping. It does
+not measure automatic capture or general performance in a coding agent.
+
+## Earlier development trials on 2026-12-21
 
 The experiment uses Ollama 0.30.11, qwen3:4b (359d7dd4bcda) and
 temperature 0. Allow several minutes for all 16 calls with thinking enabled.

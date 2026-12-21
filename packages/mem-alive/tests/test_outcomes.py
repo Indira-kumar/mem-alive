@@ -7,6 +7,7 @@ from mem_alive import (
     InMemoryBackend,
     Memory,
     ProcedureOutcome,
+    Record,
     SQLiteBackend,
 )
 
@@ -84,3 +85,26 @@ async def test_conversation_edits_cannot_reassign_evidence(tmp_path):
         with pytest.raises(ValueError, match="new key"):
             await AgentMemory(db, vectors, AsyncMock()).update(event.id, "Other steps", "ops")
         assert await db.get_memory_by_id("ops", event.id) == event
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {},
+        {"attempts": ["a"], "status": "candidate"},
+        {"attempts": {"a": 1}, "status": "candidate"},
+        {"attempts": {" ": True}, "status": "candidate"},
+        {"attempts": {"a": False}, "status": "candidate"},
+        {"attempts": {"a": True}, "status": "established"},
+        {"attempts": {"a": True, "b": True}, "status": "candidate"},
+    ],
+)
+async def test_imported_records_cannot_claim_inconsistent_outcomes(store, metadata):
+    scope = Memory(db=store).scope("ops")
+    record = Record("outcome:queue", STEPS, None, metadata, "procedural", "ops")
+    await store.upsert(record)
+    (hit,) = await scope.recall("queue")
+    assert hit.outcome is None
+    with pytest.raises(ValueError, match="evidence"):
+        await scope.record_outcome("queue", STEPS, attempt_id="new", success=True)
+    assert await scope.get(record.id) == record

@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["mem-alive>=0.2.0.dev0", "mcp>=1.30,<2", "pydantic>=2,<3"]
+dependencies = ["mem-alive>=0.2.0.dev1", "mcp>=1.30,<2", "pydantic>=2,<3"]
 
 [project.scripts]
 mem-alive-coding = "mem_alive_coding.server:main"

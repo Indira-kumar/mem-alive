@@ -446,7 +446,7 @@ wheels = [
 
 [[package]]
 name = "mem-alive"
-version = "0.2.0.dev0"
+version = "0.2.0.dev1"
 source = { editable = "packages/mem-alive" }
 
 [package.optional-dependencies]
