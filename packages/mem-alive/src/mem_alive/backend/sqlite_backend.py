@@ -9,6 +9,7 @@ import json
 import math
 import sqlite3
 import threading
+from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,7 +44,7 @@ class SQLiteBackend:
         try:
             self._db.execute("PRAGMA journal_mode=WAL")
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3):
                 raise ValueError(f"Unsupported memory database schema version: {version}")
             with self._db:
                 self._db.execute("BEGIN IMMEDIATE")
@@ -52,10 +53,15 @@ class SQLiteBackend:
                     "namespace TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, "
                     "PRIMARY KEY(namespace, id))"
                 )
+                if version < 3:
+                    # Retain historical hashes without reserving them for active observations.
+                    self._db.execute("DROP INDEX IF EXISTS memory_content_hash")
                 self._db.execute(
                     "CREATE UNIQUE INDEX IF NOT EXISTS memory_content_hash ON memories "
-                    "(namespace, json_extract(payload, '$.content_hash')) "
-                    "WHERE json_extract(payload, '$.content_hash') != ''"
+                    "(namespace, json_extract(payload, '$.content_hash'), "
+                    "json_extract(payload, '$.metadata')) "
+                    "WHERE json_extract(payload, '$.content_hash') != '' "
+                    "AND COALESCE(json_extract(payload, '$.superseded'),0)=0"
                 )
                 self._db.execute(
                     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value INTEGER)"
@@ -105,7 +111,7 @@ class SQLiteBackend:
                         "INSERT OR IGNORE INTO settings VALUES ('embedding_model', ?)",
                         (embedding_model,),
                     )
-                self._db.execute("PRAGMA user_version=2")
+                self._db.execute("PRAGMA user_version=3")
         except BaseException:
             self._db.close()
             raise
@@ -216,9 +222,10 @@ class SQLiteBackend:
         if summary is not None and not isinstance(summary, str):
             raise ValueError("Summary must be text")
         entity_rows: dict[str, list[tuple[str, int, str]]] = {}
+        owners = Counter(row[1] for row in encoded)
         for id, links in (entities or {}).items():
-            if id not in {key[1] for key in encoded}:
-                raise ValueError("Entity links must belong to an upserted memory")
+            if owners[id] != 1:
+                raise ValueError("Entity links must belong to exactly one upserted memory")
             entity_rows[id] = []
             seen = set()
             for name, vector in links:
@@ -254,17 +261,16 @@ class SQLiteBackend:
                     )
                     self._audit(namespace, id, "UPDATE" if old else "ADD", old, payload)
                     changed.add(namespace)
-                    if id in entity_rows:
+                    self._db.execute(
+                        "DELETE FROM entities WHERE namespace=? AND memory_id=?",
+                        (namespace, id),
+                    )
+                    for name, entity_dimension, vector_payload in entity_rows.get(id, []):
+                        self._check_dimension(entity_dimension, initialize=True)
                         self._db.execute(
-                            "DELETE FROM entities WHERE namespace=? AND memory_id=?",
-                            (namespace, id),
+                            "INSERT INTO entities VALUES (?, ?, ?, ?)",
+                            (namespace, name, vector_payload, id),
                         )
-                        for name, entity_dimension, vector_payload in entity_rows[id]:
-                            self._check_dimension(entity_dimension, initialize=True)
-                            self._db.execute(
-                                "INSERT INTO entities VALUES (?, ?, ?, ?)",
-                                (namespace, name, vector_payload, id),
-                            )
                 for namespace, id in deletions:
                     old = self._db.execute(
                         "SELECT payload FROM memories WHERE namespace=? AND id=?", (namespace, id)
@@ -336,17 +342,28 @@ class SQLiteBackend:
 
         return await self._run(get)
 
-    async def find_by_hash(self, namespace: str, digest: str) -> Memory | None:
-        """Look up an exact content hash within a namespace."""
+    async def find_by_hash(
+        self, namespace: str, digest: str, *, metadata: dict | None = None
+    ) -> Memory | None:
+        """Find an active record by hash, optionally requiring identical metadata."""
         if not digest:
             raise ValueError("Content digest must be nonempty")
+
+        # _encode sorts keys. SQLite extracts JSON objects without separator whitespace.
+        scope = (
+            json.dumps(metadata, sort_keys=True, separators=(",", ":"))
+            if metadata is not None
+            else None
+        )
 
         def get() -> Memory | None:
             row = self._db.execute(
                 "SELECT payload FROM memories WHERE namespace=? AND "
                 "json_extract(payload, '$.content_hash')=? AND "
-                "json_extract(payload, '$.content_hash') != ''",
-                (namespace, digest),
+                "json_extract(payload, '$.content_hash') != '' "
+                "AND COALESCE(json_extract(payload, '$.superseded'),0)=0 "
+                "AND (? IS NULL OR json_extract(payload, '$.metadata')=?) ORDER BY id LIMIT 1",
+                (namespace, digest, scope, scope),
             ).fetchone()
             return self._decode(row[0]) if row else None
 
@@ -359,7 +376,8 @@ class SQLiteBackend:
 
         def read() -> list[Memory]:
             rows = self._db.execute(
-                "SELECT payload FROM memories WHERE namespace=? ORDER BY "
+                "SELECT payload FROM memories WHERE namespace=? "
+                "AND COALESCE(json_extract(payload, '$.superseded'),0)=0 ORDER BY "
                 "julianday(json_extract(payload, '$.updated_at')) DESC, "
                 "json_extract(payload, '$.updated_at') DESC, id LIMIT ?",
                 (namespace, limit),
@@ -406,6 +424,7 @@ class SQLiteBackend:
             results = [
                 SearchResult(m, sum(a * b for a, b in zip(unit, normalize(m.vector or []))))
                 for m in self._memories(namespace, filters)
+                if not m.superseded
             ]
             results.sort(key=lambda r: (-r.score, r.memory.id))
             return results[:top_k]
@@ -447,7 +466,9 @@ class SQLiteBackend:
             self._check_dimension(len(unit))
             grouped: dict[str, tuple[float, list[str]]] = {}
             rows = self._db.execute(
-                "SELECT name,vector,memory_id FROM entities WHERE namespace=? "
+                "SELECT name,vector,memory_id FROM entities e JOIN memories m "
+                "ON m.namespace=e.namespace AND m.id=e.memory_id WHERE e.namespace=? "
+                "AND COALESCE(json_extract(m.payload, '$.superseded'),0)=0 "
                 "ORDER BY name,memory_id",
                 (namespace,),
             )

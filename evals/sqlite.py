@@ -78,8 +78,21 @@ async def evaluate(path: Path) -> dict[str, bool]:
             await db.entity_search("billing", [1, 0]) == [("pytest", 1.0, [corrected.id])]
             and await db.entity_search("unrelated", [1, 0]) == []
         )
+        refreshed = replace(corrected, content="Use unittest.")
+        await db.upsert(refreshed)
+        replacement_cleanup = not await db.entity_search("billing", [1, 0])
+        await db.apply_changes([refreshed], [], entities={refreshed.id: [("unittest", [1, 0])]})
         await db.delete("billing", corrected.id)
         entity_cleanup = await db.entity_search("billing", [1, 0]) == []
+        a = replace(original, id="a", content_hash="same", metadata={"owner": "a"})
+        b = replace(a, id="b", metadata={"owner": "b"})
+        await db.apply_changes([a, b], [])
+        scoped_hash = all(
+            [
+                await db.find_by_hash("billing", "same", metadata=record.metadata) == record
+                for record in (a, b)
+            ]
+        )
     return {
         "restart_durability": durability,
         "project_isolation": isolation,
@@ -89,7 +102,9 @@ async def evaluate(path: Path) -> dict[str, bool]:
         "concurrent_capture_rejected": concurrent_capture,
         "bounded_context_persistence_and_isolation": context,
         "entity_link_persistence_and_isolation": entity_links,
+        "replaced_memory_entity_cleanup": replacement_cleanup,
         "deleted_memory_entity_cleanup": entity_cleanup,
+        "scoped_duplicate_identity": scoped_hash,
     }
 
 
