@@ -18,7 +18,7 @@ Install Python 3.11 or newer and Ollama, then prepare both local models:
 ollama pull qwen3:4b
 ollama pull embeddinggemma
 pip install 'mem-alive[mcp]'
-mem-alive-mcp --db /absolute/path/memory.sqlite3 --namespace my-project
+mem-alive-mcp --db /absolute/path/memory.sqlite3 --namespace traveler-42
 ```
 
 For a local checkout use `pip install './packages/mem-alive[mcp]'`.
@@ -38,7 +38,7 @@ An MCP client that supports stdio can use this configuration.
       "command": "mem-alive-mcp",
       "args": [
         "--db", "/absolute/path/memory.sqlite3",
-        "--namespace", "my-project"
+        "--namespace", "traveler-42"
       ]
     }
   }
@@ -61,11 +61,11 @@ from mem_alive.runtime import build_memory
 async def main():
     async with build_memory("memory.sqlite3") as memory:
         await memory.add(
-            [{"role": "user", "content": "This repository uses pytest."}],
-            namespace="my-project",
-            metadata={"user_id": "alice", "agent_id": "coding-agent"},
+            [{"role": "user", "content": "I prefer a window seat."}],
+            namespace="traveler-42",
+            metadata={"user_id": "alice", "agent_id": "travel-assistant"},
         )
-        hits = await memory.search("How do I test this repository?", "my-project")
+        hits = await memory.search("Where do I like to sit on a flight?", "traveler-42")
         print(hits)
 
 asyncio.run(main())
@@ -110,7 +110,7 @@ A single user turn must yield one fact. The service checks these English forms.
 | --- | --- | --- |
 | We now live in Lima instead of Rome. | We live in Rome. | We live in Lima. |
 | I prefer coffee rather than tea. | I prefer tea. | I prefer coffee. |
-| We switched the production database from MySQL to PostgreSQL. | The production database is MySQL. | The production database is PostgreSQL. |
+| We switched the venue from Riverside to Lakeside. | The venue is Riverside. | The venue is Lakeside. |
 | I moved to Lima last week. | One unambiguous “I live in …” fact | I live in Lima. |
 
 Use single words or double-quoted phrases for values. Moves may specify
@@ -146,7 +146,7 @@ lemmatized BM25 and entity specificity. Results include score components.
 ## HTTP and other integrations
 
 Install `mem-alive[api]`, construct a service, and pass it to
-`mem_alive.api.create_app(memory, namespace="my-project")`. Run that ASGI app with
+`mem_alive.api.create_app(memory, namespace="traveler-42")`. Run that ASGI app with
 your preferred server. The adapter owns the service lifetime and provides
 `POST /memories`, `POST /memories/search`, scoped CRUD, and revision history.
 Bind to loopback or add authentication in the host. Missing records return

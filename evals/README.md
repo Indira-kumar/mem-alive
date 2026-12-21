@@ -4,6 +4,7 @@ These evals are the executable starting point for the [product contract](../docs
 
 | Layer | Corpus | Runner | Current status |
 | --- | --- | --- | --- |
+| Application scopes | Travel, education and fulfillment sharing a SQLite database | `python -m evals.platform` | Seven offline checks across a restart. |
 | Core recall | Seven fixed-vector probes | `python -m evals.core --strict` | Required for release. |
 | Portable client | Travel agent using SQLite across sessions | `python -m evals.portable` | Thirteen offline checks including verified procedure outcomes. Add `--live` for nine with real embeddings. |
 | Future core contracts | Eleven event/evidence/state scenarios in `core_contracts.json` | `python -m evals.contracts RESULTS.json` | The portable client covers individual writes, outcome tracking and deletion. The full event and evidence contract is still open. |
@@ -24,7 +25,7 @@ uv run --locked --package mem-alive --group dev python -m evals.portable
 python evals/release_workflow.py
 ```
 
-Use `--strict` in automation. Without it the core runner prints diagnostics and can exit successfully when a probe fails. The release dry run builds distributions in a temporary checkout and executes the offline portable eval and both README quickstarts against an isolated wheel install.
+Use `--strict` in automation. Without it the core runner prints diagnostics and can exit successfully when a probe fails. The release dry run builds distributions in a temporary checkout and executes the offline portable and platform evals and both README quickstarts against an isolated wheel install.
 
 With Ollama running locally and `embeddinggemma` installed, run
 `uv run --locked --package mem-alive --extra ollama python -m evals.portable --live`.

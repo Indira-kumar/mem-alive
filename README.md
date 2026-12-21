@@ -1,60 +1,65 @@
 # mem-alive
 
-A lightweight memory layer for AI agents in Python.
+Store and recall facts, events, and procedures in Python applications.
+Keep a customer's preferences up to date, revisit a student's past lessons,
+or find the steps for handling a return.
 
-If I tell my coding agent how to run tests in a repo, I shouldn't have to
-tell it again in the next session.
-
-## Three kinds of memory
-
-- **Semantic** — This repo uses `uv`.
-- **Episodic** — The last build failed on Python 3.11.
-- **Procedural** — Run tests with `uv run pytest`.
+The async API works in memory or with SQLite. The base package uses only
+the Python standard library. Search by keyword offline, look up a known key
+directly, or bring an embedding model for similarity search.
 
 ## Install
 
+Requires Python 3.11+. For the scoped API shown here, install from this checkout.
+
 ```sh
-pip install mem-alive
+python -m pip install ./packages/mem-alive
 ```
 
-Requires Python 3.11+. The base package has no external dependencies.
+`python -m pip install mem-alive` installs the latest published release,
+which may have a different API.
 
-## Usage
+## Save and recall a preference
 
 ```python
 import asyncio
 from mem_alive import Memory, SQLiteBackend
 
 async def main():
-    async with SQLiteBackend("memory.sqlite3") as db:
-        memory = Memory(db=db)
-        await memory.remember(
-            "procedural", "shop", "Run tests with uv run pytest.", key="tests"
-        )
+    async with SQLiteBackend("travel.sqlite3") as db:
+        traveler = Memory(db=db).scope("traveler:42")
+        await traveler.remember("semantic", "Prefers a window seat.", key="seat")
 
-        for hit in await memory.recall("shop", "How do I run tests?", top_k=1):
+    async with SQLiteBackend("travel.sqlite3") as db:
+        traveler = Memory(db=db).scope("traveler:42")
+        for hit in await traveler.recall("seat", top_k=1):
             print(hit.content)
 
 asyncio.run(main())
 ```
 
 ```text
-Run tests with uv run pytest.
+Prefers a window seat.
 ```
 
-`shop` is the namespace for this repo. Reuse the same key to update the command.
-SQLite keeps it across sessions. Use `Memory()` for in-memory storage.
+Choose the scope in your application. Each scope has its own keys and search
+results. To update the preference, write another value with the same type and
+key. To read it directly, use `await traveler.get_by_key("semantic", "seat")`.
+For temporary storage, keep a `Memory()` instance for the life of your application.
 
-## Give this prompt to your coding agent
+## Three kinds of memory
 
-```
-Integrate mem-alive into this project. Follow the guide at
-https://raw.githubusercontent.com/Indira-kumar/mem-alive/main/docs/agents.md
+| Kind | What it records | Travel example |
+| --- | --- | --- |
+| Semantic | A fact or preference | Lee prefers a window seat. |
+| Episodic | A particular event and its outcome | Lee missed the connection in Kyoto and took the next train. |
+| Procedural | How to complete a task | To change a reservation, hold the new seat before releasing the old one. |
 
-Keep the changes minimal. Add and run a test for recall across sessions.
-```
+Omit the key to keep independent observations. Use `metadata` to filter
+results, `Source` to link them to original material, and `forget` to remove
+a record from active recall. [SQLite retains audit history](docs/erasure.md).
 
-[Agent guide](docs/agents.md) · [Python API](docs/api.md) · [MCP and HTTP](docs/integrations.md)
+[Python API](docs/api.md) · [Integration guide](docs/agents.md) · [Conversation memory, MCP and HTTP](docs/integrations.md)
 
 ## Development
 

@@ -1,4 +1,5 @@
-This project is for a python library that acts as a memory layer for agentic system.
+mem-alive is a general-purpose Python memory library for applications and agents.
+Keep product-specific behavior and dependencies outside the core package. Products use the public Python API.
 As of now, it has 3 kinds of memory: 1) semantic, 2) episodic, 3) procedural
 
 Glossary

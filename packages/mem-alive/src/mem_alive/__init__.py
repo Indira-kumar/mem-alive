@@ -3,7 +3,7 @@ from .backend.lancedb_backend import LanceDBBackend
 from .backend.sqlite_backend import SQLiteBackend
 from .backend.storage_backend_interface import ConcurrentWriteError, StorageBackend
 from .core.agent_memory import AgentMemory
-from .core.memory import Memory
+from .core.memory import Memory, ScopedMemory
 from .embedding.embedding_provider import EmbeddingProvider
 from .embedding.local_embedding_provider import LocalEmbeddingProvider
 from .schema.memory_schema import Hit, MemoryType, Query
@@ -12,6 +12,7 @@ from .sources import Extractor, Source
 
 __all__ = [
     "Memory",
+    "ScopedMemory",
     "MemoryType",
     "Source",
     "Extractor",
