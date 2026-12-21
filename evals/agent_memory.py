@@ -40,6 +40,8 @@ class ScriptedInference:
     """An explicit fixture policy: validates orchestration only, never model quality."""
 
     async def extract(self, messages, *, context=None):
+        if messages[0]["content"] == "I moved to Lima last week.":
+            return ["I live in Lima."]
         return [CURRENT if m["content"] == CORRECTION else m["content"] for m in messages]
 
     async def extract_entities(self, texts):
@@ -112,6 +114,48 @@ async def evaluate(memory: AgentMemory) -> dict[str, bool]:
         ("The studio opens on Tuesday.", True),
         ("The studio opens on Thursday.", False),
     }
+    for scope, turns, query, current_text in [
+        (
+            "home",
+            ["We live in Rome.", "We work in Rome.", "We now live in Lima instead of Rome."],
+            "Where do we live?",
+            "We live in Lima.",
+        ),
+        (
+            "move",
+            ["I live in Rome.", "I moved to Lima last week."],
+            "Where do I live?",
+            "I live in Lima.",
+        ),
+        (
+            "switch",
+            [
+                "The production database is MySQL.",
+                "We switched the production database from MySQL to PostgreSQL.",
+            ],
+            "What is the production database?",
+            "The production database is PostgreSQL.",
+        ),
+    ]:
+        for turn in turns:
+            await add(turn, scope)
+        rows = await memory.list(scope)
+        hits = await memory.search(query, scope)
+        active = {current_text, *turns[1:-1]}
+        results[f"{scope}-correction"] = (
+            len(rows) == len(turns)
+            and {r["content"] for r in rows if not r["superseded"]} == active
+            and [r["content"] for r in rows if r["superseded"]] == [turns[0]]
+            and bool(hits)
+            and hits[0]["content"] == current_text
+            and all(h["content"] in active for h in hits)
+        )
+    work = await memory.search("Where do we work?", "home")
+    results["workplace-preserved"] = bool(work) and work[0]["content"] == "We work in Rome."
+    await add("I moved to Slack.", "move")
+    results["platform-not-home"] = {
+        row["content"] for row in await memory.list("move") if not row["superseded"]
+    } == {"I live in Lima.", "I moved to Slack."}
     return results
 
 

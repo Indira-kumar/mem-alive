@@ -111,3 +111,27 @@ Run the [development commands](../README.md#development) and [eval commands](../
 to reproduce these checks. The travel example is a small end-to-end probe.
 The held-out retrieval corpus, advanced evidence and procedure contracts,
 and paired coding-agent study remain separate.
+
+### Conversation corrections
+
+On 2026-12-21 the guide's Rome-to-Lima example ranked the old residence
+first in three fresh trials on the previous client. Extraction changed the
+speaker or copied a nearby fact. The new checks require the corrected home
+and unchanged workplace to rank first for their respective questions.
+They also cover moving without naming a prior city, switching databases
+and moving to a software platform. See the [supported forms](integrations.md#what-a-correction-does).
+
+Recognized changes use a scoped scan of active inferred facts. This avoids
+missing an older match or overlooking a second possible home outside the
+recent and relevant windows. A short location question has no named entity.
+Searching with the corresponding first-person statement prefix prevents
+spurious entity matches and empty entity responses from deciding the answer.
+The threshold remains 0.3. The existing transaction records the old and new
+states together. No schema migration is needed.
+
+With the Ollama versions, model IDs and settings above, all 14 conversation
+checks passed in five consecutive fresh trials on stock `qwen3:4b`. Each
+local 16K variant also passed all 14 checks in a separate run. Reproduce
+with `uv run --locked --package mem-alive --extra agent python -m evals.live`.
+These observations cover the specified turns. They do not establish general
+contradiction detection.

@@ -393,6 +393,21 @@ class SQLiteBackend:
         memories = (self._decode(row[0]) for row in rows)
         return [m for m in memories if matches_metadata(m.metadata, metadata)]
 
+    async def inferred_facts(self, namespace: str, metadata: dict) -> list[Memory]:
+        """Return every active correction candidate with exactly the same metadata."""
+
+        def read() -> list[Memory]:
+            return [
+                m
+                for m in self._memories(namespace, metadata)
+                if m.inferred
+                and not m.superseded
+                and m.memory_type == "semantic"
+                and m.metadata.keys() == metadata.keys()
+            ]
+
+        return await self._run(read)
+
     async def list_memories(
         self, namespace: str, metadata: dict | None = None, limit: int = 100, offset: int = 0
     ) -> list[Memory]:

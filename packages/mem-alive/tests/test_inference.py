@@ -193,3 +193,24 @@ async def test_invalid_summaries_fail(result):
             await JSONInferenceProvider("model", client=client).summarize(
                 "", [{"role": "user", "content": "hello"}]
             )
+
+
+@pytest.mark.parametrize("destination", ["place", "software", "other", "invalid"])
+async def test_move_classifier_can_only_confirm_a_proposed_residence(destination):
+    def respond(request):
+        body = json.loads(request.content)
+        assert body["format"]["properties"]["destination"]["enum"] == ["place", "software", "other"]
+        assert json.loads(body["messages"][1]["content"]) == {"message": "I moved to Java."}
+        return httpx.Response(200, json=ollama_body(json.dumps({"destination": destination})))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = JSONInferenceProvider("model", client=client)
+        messages = [{"role": "user", "content": "I moved to Java."}]
+        context = {"proposed_residence": "I live in Java."}
+        if destination == "invalid":
+            with pytest.raises(ValueError, match="classification"):
+                await provider.extract(messages, context=context)
+        else:
+            assert await provider.extract(messages, context=context) == [
+                "I live in Java." if destination == "place" else "I moved to Java."
+            ]
