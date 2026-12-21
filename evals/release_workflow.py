@@ -50,6 +50,7 @@ def evaluate() -> None:
         "agent_memory",
         "hybrid",
         "mcp",
+        "coding_mcp",
     ):
         assert f"python -m evals.{module}" in checks, f"Missing eval: {module}"
 

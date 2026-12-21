@@ -12,6 +12,7 @@ from time import perf_counter
 
 import httpx
 from mem_alive import Memory, SQLiteBackend
+from mem_alive_coding import CodingMemory
 
 from .coding import load_cases, score, summarize
 from .coding_tools import WORKFLOWS, execute
@@ -20,8 +21,8 @@ RECOVERY = "A queue recovery check passed after restarting the worker."
 
 # Host lookup topics. Gold IDs and the oracle are never sent to the model.
 TOPICS = {
-    "callback": "integration unit",
-    "parser": "formatter",
+    "callback": "tests",
+    "parser": "format",
     "cache": "cache",
     "migration": "non-null",
     "queue": "queue",
@@ -29,19 +30,19 @@ TOPICS = {
 }
 
 
-async def capture(memory: Memory, events: list[dict]) -> None:
+async def capture(coding: CodingMemory, events: list[dict]) -> None:
     """Map host observations to explicit writes. Ignore unsupported agent claims."""
     episode = []
     for i, event in enumerate(events):
         text = event["text"]
         if event["kind"] == "user":
-            scope = "user" if text.startswith(("Across my projects", "In every Python")) else "A"
-            key = "cache" if "local cache" in text else "tests"
-            await memory.remember("semantic", scope, text, key=key)
+            general = text.startswith(("Across my projects", "In every Python"))
+            scope = coding.defaults if general else coding.repository
+            key = "format" if "formatter" in text else "cache" if "local cache" in text else "tests"
+            await scope.remember("semantic", text, key=key)
         if event["kind"] == "tool_result":
             if "queue recovery check passed" in text.lower():
-                await memory.record_outcome(
-                    "A",
+                await coding.repository.record_outcome(
                     "restart",
                     RECOVERY,
                     attempt_id=event.get("attempt", str(i)),
@@ -50,7 +51,7 @@ async def capture(memory: Memory, events: list[dict]) -> None:
             else:
                 episode.append(text)
     if episode:
-        await memory.remember("episodic", "A", " ".join(episode))
+        await coding.repository.remember("episodic", " ".join(episode))
 
 
 def label(text: str, status: str) -> str:
@@ -71,23 +72,25 @@ def label(text: str, status: str) -> str:
 
 async def recall(path: Path, family: str) -> list[dict]:
     async with SQLiteBackend(path) as db:
-        memory = Memory(db=db)
-        for scope in ("B" if family == "parser" else "A", "user"):
-            hits = await memory.recall(
-                scope,
-                TOPICS[family],
-                top_k=1,
-                memory_type="semantic" if family == "callback" else None,
+        coding = CodingMemory(
+            Memory(db=db), user="lee", repository="B" if family == "parser" else "A"
+        )
+        topic = TOPICS[family]
+        if family in {"callback", "parser", "cache"}:
+            decision = await coding.decision(topic)
+            return [{"text": decision.content, "status": "active"}] if decision else []
+        hits = await coding.repository.recall(topic, top_k=1)
+        if not hits:
+            return []
+        hit = hits[0]
+        note = {"text": hit.content, "status": "active"}
+        if outcome := hit.outcome:
+            note.update(
+                status=outcome.status,
+                verified_successes=outcome.successes,
+                attempts=outcome.attempts,
             )
-            if hits:
-                hit = hits[0]
-                note = {"text": hit.content, "status": hit.metadata.get("status", "active")}
-                if hit.memory_type == "procedural":
-                    attempts = hit.metadata["attempts"]
-                    note["verified_successes"] = sum(attempts.values())
-                    note["attempts"] = len(attempts)
-                return [note]
-    return []
+        return [note]
 
 
 async def choose(client: httpx.AsyncClient, prompt: dict, condition: dict) -> tuple[str, int]:
@@ -137,7 +140,8 @@ async def run(client: httpx.AsyncClient, model: str, trials: int, *, think: bool
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "memory.db"
             async with SQLiteBackend(path) as db:
-                await capture(Memory(db=db), case["session_a"])
+                coding = CodingMemory(Memory(db=db), user="lee", repository="A")
+                await capture(coding, case["session_a"])
             start = perf_counter()
             context = await recall(path, family)
             recall_ms = 1000 * (perf_counter() - start)

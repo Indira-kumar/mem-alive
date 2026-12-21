@@ -61,6 +61,13 @@ a record from active recall. [SQLite retains audit history](docs/erasure.md).
 
 [Python API](docs/api.md) · [Integration guide](docs/agents.md) · [Conversation memory, MCP and HTTP](docs/integrations.md)
 
+## Built with mem-alive
+
+[Repository memory for coding assistants](packages/mem-alive-coding/README.md)
+is a separate MCP server. It uses the same Python API to keep decisions and
+investigations scoped to a user and repository. Its [implementation](packages/mem-alive-coding/src/mem_alive_coding)
+shows how to add product-specific behavior without changing the storage or ranking code.
+
 ## Development
 
 ```sh

@@ -14,3 +14,4 @@ run=(uv run --locked --package mem-alive --all-extras --group dev)
 "${run[@]}" python -m evals.agent_memory
 "${run[@]}" python -m evals.hybrid
 "${run[@]}" python -m evals.mcp
+uv run --locked --isolated --no-editable --package mem-alive-coding --no-dev python -m evals.coding_mcp

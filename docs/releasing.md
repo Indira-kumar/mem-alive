@@ -17,3 +17,11 @@ The environment name and trusted publisher fields must match the workflow exactl
 4. Confirm the version on [PyPI](https://pypi.org/project/mem-alive/) and install it with `python -m pip install mem-alive==0.2.0`, substituting the version you published.
 
 For a local rehearsal, run `python evals/release_workflow.py`. The eval builds both distributions in a temporary checkout and runs the portable eval and both README quickstarts against the installed wheel. The checkout uses a development version so local builds can be distinguished from published releases. When publishing, update the repository README to identify which features are available on PyPI.
+
+## Package boundary
+
+The publish workflow builds only `mem-alive`. The coding product is installed
+from the checkout and tested separately with its own dependencies. Build it
+locally with `uv build --package mem-alive-coding --no-sources --out-dir dist/coding`.
+Keep its archives out of the core release upload. Both projects use the
+workspace version of the core during development.

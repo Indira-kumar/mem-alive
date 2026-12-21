@@ -12,6 +12,7 @@ resolution-markers = [
 [manifest]
 members = [
     "mem-alive",
+    "mem-alive-coding",
     "mem-alive-workspace",
 ]
 
@@ -488,6 +489,23 @@ requires-dist = [
 provides-extras = ["ollama", "agent", "lancedb", "mcp", "api"]
 
 [[package]]
+name = "mem-alive-coding"
+version = "0.1.0.dev0"
+source = { editable = "packages/mem-alive-coding" }
+dependencies = [
+    { name = "mcp" },
+    { name = "mem-alive" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "mcp", specifier = ">=1.30,<2" },
+    { name = "mem-alive", editable = "packages/mem-alive" },
+    { name = "pydantic", specifier = ">=2,<3" },
+]
+
+[[package]]
 name = "mem-alive-workspace"
 version = "0.0.0"
 source = { virtual = "." }
@@ -495,6 +513,7 @@ source = { virtual = "." }
 [package.dev-dependencies]
 dev = [
     { name = "mem-alive", extra = ["api", "mcp"] },
+    { name = "mem-alive-coding" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
@@ -506,6 +525,7 @@ dev = [
 [package.metadata.requires-dev]
 dev = [
     { name = "mem-alive", extras = ["api", "mcp"], editable = "packages/mem-alive" },
+    { name = "mem-alive-coding", editable = "packages/mem-alive-coding" },
     { name = "pytest" },
     { name = "pytest-asyncio", specifier = ">=1.4.0" },
     { name = "ruff" },

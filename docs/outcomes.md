@@ -9,7 +9,7 @@ or token savings on a real repository.
 Run from the repository root with Ollama and `qwen3:4b` installed.
 
 ```sh
-uv run --locked --package mem-alive --extra ollama python -m evals.coding_agent > runs.json
+uv run --locked --package mem-alive --group dev python -m evals.coding_agent > runs.json
 python -m evals.coding runs.json
 ```
 
@@ -23,11 +23,14 @@ settings, seed and starting state apply to both arms of each pair.
 
 The host translates [session A events](../evals/coding_cases.json) using
 explicit fixture annotations for scope, decision keys, trusted tool
-results and lookup topics. Agent claims alone are ignored. The portable
-client stores observations in SQLite and tracks independent outcomes.
-After reopening the database, the host recalls one match in the project
-or falls back to the user's general guidance. This isolates delivery and
-application of context from automatic extraction and topic inference.
+results and lookup topics. Agent claims alone are ignored. The
+[coding product](../packages/mem-alive-coding/README.md) uses the portable
+client to store observations and independent outcomes in SQLite. After
+reopening, the host looks up a known topic for test order, formatting or
+cache choices. A repository decision takes precedence over a user default.
+Other tasks search repository content for one match. The paired trials use
+the Python interface. The [stdio eval](../evals/coding_mcp.py) exercises
+the MCP tools with separate processes.
 
 Each arm receives a fresh chat with the original session B task. Only
 the memory-on arm can receive the recalled text and status. For procedures

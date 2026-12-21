@@ -9,6 +9,7 @@ These evals are the executable starting point for the [product contract](../docs
 | Portable client | Travel agent using SQLite across sessions | `python -m evals.portable` | Thirteen offline checks including verified procedure outcomes. Add `--live` for nine with real embeddings. |
 | Future core contracts | Eleven event/evidence/state scenarios in `core_contracts.json` | `python -m evals.contracts RESULTS.json` | The portable client covers individual writes, outcome tracking and deletion. The full event and evidence contract is still open. |
 | Retrieval quality | Seven held-out queries in `retrieval_cases.json` | `python -m evals.retrieval RESULTS.json` | [Run the portable adapter](../docs/retrieval.md). |
+| Coding MCP product | Four separate stdio server processes | `uv run --locked --isolated --no-editable --package mem-alive-coding --no-dev python -m evals.coding_mcp` | Nine offline checks of [repository memory](../packages/mem-alive-coding/README.md). |
 | Coding agent outcome | Eight paired fresh-session scenarios in `coding_cases.json` | `python -m evals.coding RESULTS.json` | [Run bounded workflow trials](../docs/outcomes.md). |
 
 The grader mutation tests run without models, services, or network:

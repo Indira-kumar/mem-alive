@@ -8,6 +8,7 @@ package = false
 
 [tool.uv.sources]
 mem-alive = { workspace = true }
+mem-alive-coding = { workspace = true }
 
 [tool.uv.workspace]
 members = ["packages/*"]
@@ -15,6 +16,7 @@ members = ["packages/*"]
 [dependency-groups]
 dev = [
     "mem-alive[api,mcp]",
+    "mem-alive-coding",
     "pytest",
     "pytest-asyncio>=1.4.0",
     "ruff",
