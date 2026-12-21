@@ -6,11 +6,15 @@ requires-python = ">=3.11"
 [tool.uv]
 package = false
 
+[tool.uv.sources]
+mem-alive = { workspace = true }
+
 [tool.uv.workspace]
 members = ["packages/*"]
 
 [dependency-groups]
 dev = [
+    "mem-alive[agent]",
     "pytest",
     "pytest-asyncio>=1.4.0",
     "ruff",

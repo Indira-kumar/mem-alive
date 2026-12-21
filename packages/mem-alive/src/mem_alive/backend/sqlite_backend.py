@@ -14,8 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
-from ..schema.memory_schema import Memory, SearchResult
-from .storage_backend_interface import StorageBackend
+from ..embedding.embedding_provider import unit as normalize
+from ..schema.memory_schema import Memory, Query, SearchResult, matches_metadata
 
 T = TypeVar("T")
 
@@ -24,7 +24,7 @@ class ConcurrentWriteError(RuntimeError):
     """A reconciled memory changed before its mutation plan could commit."""
 
 
-class SQLiteBackend(StorageBackend):
+class SQLiteBackend:
     """A local database with atomic writes and a durable mutation history.
 
     One database uses one embedding dimension. Re-embedding with another model
@@ -142,7 +142,8 @@ class SQLiteBackend(StorageBackend):
             raise ValueError("Memory id, namespace, and content must be nonempty")
         if memory.memory_type not in {"semantic", "episodic", "procedural"}:
             raise ValueError("Unknown memory type")
-        SQLiteBackend._unit(memory.vector)
+        if memory.vector is not None:
+            normalize(memory.vector)
         payload = asdict(memory)
         for key in ("created_at", "updated_at"):
             timestamp = payload[key]
@@ -159,15 +160,6 @@ class SQLiteBackend(StorageBackend):
         for key in ("created_at", "updated_at"):
             values[key] = datetime.fromisoformat(values[key])
         return Memory(**values)
-
-    @staticmethod
-    def _unit(vector: list[float]) -> list[float]:
-        if not vector or any(not math.isfinite(x) for x in vector):
-            raise ValueError("Embedding must be nonempty and finite")
-        norm = math.hypot(*vector)
-        if norm == 0 or not math.isfinite(norm):
-            raise ValueError("Embedding must have a finite nonzero norm")
-        return [x / norm for x in vector]
 
     def _check_dimension(self, dimension: int, *, initialize: bool = False) -> None:
         row = self._db.execute("SELECT value FROM settings WHERE key='dimension'").fetchone()
@@ -204,7 +196,7 @@ class SQLiteBackend(StorageBackend):
         Supply a revision captured before reading candidates to reject phantom
         inserts as well as stale updates from another backend instance.
         """
-        encoded = [(m.namespace, m.id, len(m.vector), self._encode(m)) for m in upserts]
+        encoded = [(m.namespace, m.id, len(m.vector or []), self._encode(m)) for m in upserts]
         deletions = list(deletes)
         snapshots = [(m.namespace, m.id, self._encode(m)) for m in (expected or [])]
         keys = [(ns, id) for ns, id, _, _ in encoded] + deletions
@@ -233,7 +225,7 @@ class SQLiteBackend(StorageBackend):
                 if not isinstance(name, str) or not name.strip() or name in seen:
                     raise ValueError("Entity names must be nonempty and unique per memory")
                 seen.add(name)
-                self._unit(vector)
+                normalize(vector)
                 entity_rows[id].append((name, len(vector), json.dumps(vector, allow_nan=False)))
 
         def apply() -> None:
@@ -380,12 +372,8 @@ class SQLiteBackend(StorageBackend):
         rows = self._db.execute(
             "SELECT payload FROM memories WHERE namespace=? ORDER BY id", (namespace,)
         )
-        memories = [self._decode(row[0]) for row in rows]
-        return [
-            m
-            for m in memories
-            if all(k in m.metadata and m.metadata[k] == v for k, v in metadata.items())
-        ]
+        memories = (self._decode(row[0]) for row in rows)
+        return [m for m in memories if matches_metadata(m.metadata, metadata)]
 
     async def list_memories(
         self, namespace: str, metadata: dict | None = None, limit: int = 100, offset: int = 0
@@ -396,18 +384,27 @@ class SQLiteBackend(StorageBackend):
         filters = dict(metadata or {})
         return await self._run(lambda: self._memories(namespace, filters)[offset : offset + limit])
 
+    async def candidates(self, query: Query) -> list[Memory]:
+        """Return a detached snapshot. Dimension zero reserves a lexical-only database."""
+
+        def read() -> list[Memory]:
+            self._check_dimension(len(query.vector or []))
+            return [m for m in self._memories(query.namespace, {}) if query.matches(m)]
+
+        return await self._run(read)
+
     async def search(
         self, namespace: str, vector: list[float], metadata: dict, top_k: int = 50
     ) -> list[SearchResult]:
         if top_k < 0:
             raise ValueError("top_k must be nonnegative")
-        unit = self._unit(vector)
+        unit = normalize(vector)
         filters = dict(metadata)
 
         def search() -> list[SearchResult]:
             self._check_dimension(len(unit))
             results = [
-                SearchResult(m, sum(a * b for a, b in zip(unit, self._unit(m.vector))))
+                SearchResult(m, sum(a * b for a, b in zip(unit, normalize(m.vector or []))))
                 for m in self._memories(namespace, filters)
             ]
             results.sort(key=lambda r: (-r.score, r.memory.id))
@@ -444,7 +441,7 @@ class SQLiteBackend(StorageBackend):
         """Rank distinct entity names by their best cosine match and return links."""
         if top_k < 0:
             raise ValueError("top_k must be nonnegative")
-        unit = self._unit(vector)
+        unit = normalize(vector)
 
         def search() -> list[tuple[str, float, list[str]]]:
             self._check_dimension(len(unit))
@@ -455,7 +452,7 @@ class SQLiteBackend(StorageBackend):
                 (namespace,),
             )
             for name, payload, memory_id in rows:
-                score = sum(a * b for a, b in zip(unit, self._unit(json.loads(payload))))
+                score = sum(a * b for a, b in zip(unit, normalize(json.loads(payload))))
                 previous, ids = grouped.get(name, (-math.inf, []))
                 grouped[name] = (max(previous, score), ids + [memory_id])
             results = [(name, score, ids) for name, (score, ids) in grouped.items()]

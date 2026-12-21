@@ -1,59 +1,47 @@
-import heapq
-from collections import defaultdict
+"""Process-local storage. Each operation is atomic within a single event loop."""
 
-import numpy as np
+from copy import deepcopy
 
-from ..backend.storage_backend_interface import StorageBackend
-from ..schema.memory_schema import Memory, SearchResult
+from ..embedding.embedding_provider import unit
+from ..schema.memory_schema import Memory, Query, SearchResult
 
 
-class InMemoryBackend(StorageBackend):
-    def __init__(self):
-        # id to Memory Mapping
-        self._data: dict[str, Memory] = {}
+class InMemoryBackend:
+    def __init__(self) -> None:
+        self._records: dict[tuple[str, str], Memory] = {}
+        self._dimension: int | None = None
 
-        # namespace to id mapping
-        self._by_namespace: dict[str, set[str]] = defaultdict(set)
+    def _check_dimension(self, vector: list[float] | None) -> None:
+        if self._dimension is not None and len(vector or []) != self._dimension:
+            raise ValueError("Embedding dimension differs from the index")
+
+    async def upsert(self, memory: Memory) -> None:
+        if memory.vector is not None:
+            unit(memory.vector)
+        self._check_dimension(memory.vector)
+        self._records[memory.namespace, memory.id] = deepcopy(memory)
+        self._dimension = len(memory.vector or [])
+
+    async def get_memory_by_id(self, namespace: str, id: str) -> Memory | None:
+        return deepcopy(self._records.get((namespace, id)))
+
+    async def delete(self, namespace: str, id: str) -> None:
+        self._records.pop((namespace, id), None)
+
+    async def candidates(self, query: Query) -> list[Memory]:
+        self._check_dimension(query.vector)
+        return [deepcopy(m) for m in self._records.values() if query.matches(m)]
 
     async def search(
         self, namespace: str, vector: list[float], metadata: dict, top_k: int = 50
     ) -> list[SearchResult]:
-        id_in_namespace = list(self._by_namespace.get(namespace, set()))
-        candidates = [self._data[i] for i in id_in_namespace]
-        if metadata:
-            candidates = [c for c in candidates if self._matches_metadata(c, metadata)]
-        if not candidates:
-            return []
-
-        query = np.array(vector, dtype=np.float32)
-        matrix = np.array([c.vector for c in candidates], dtype=np.float32)
-
-        query_unit = query / np.linalg.norm(query)
-        matrix_unit = matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
-        # need keepdims to keep the original dimension
-        # equivalent to matrix_unit = [unit / np.linalg.norm(unit) for unit in matrix]
-
-        cosine_similarity_scores = matrix_unit @ query_unit
-
-        top = heapq.nlargest(
-            top_k, zip(cosine_similarity_scores, candidates), key=lambda pair: pair[0]
-        )
-        return [SearchResult(memory=memory, score=float(score)) for score, memory in top]
-
-    async def get_memory_by_id(self, namespace: str, id: str) -> Memory | None:
-        found_ids = self._by_namespace.get(namespace, set())
-        if id in found_ids:
-            return self._data[id]
-
-    async def upsert(self, memory: Memory) -> None:
-        self._by_namespace[memory.namespace].add(memory.id)
-        self._data[memory.id] = memory
-
-    async def delete(self, namespace: str, id: str):
-        found_ids = self._by_namespace.get(namespace, set())
-        if id in found_ids:
-            self._by_namespace[namespace].remove(id)
-            del self._data[id]
-
-    def _matches_metadata(self, memory: Memory, metadata: dict):
-        return all(memory.metadata.get(k) == v for k, v in metadata.items())
+        """Raw cosine search for callers using the vector store directly."""
+        if top_k < 0:
+            raise ValueError("top_k must be nonnegative")
+        direction = unit(vector)
+        records = await self.candidates(Query(namespace, "", vector, metadata, None, top_k))
+        results = [
+            SearchResult(m, sum(a * b for a, b in zip(direction, unit(m.vector or []))))
+            for m in records
+        ]
+        return sorted(results, key=lambda r: (-r.score, r.memory.id))[:top_k]

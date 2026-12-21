@@ -95,25 +95,10 @@ def test_core_probe_corpus_and_grader_rejects_wrong_context():
         assert bad.context_precision < good.context_precision or not case.required
 
 
-async def test_current_core_probe_run_reports_gaps_without_relabeling_them():
-    """Keep existing passes visible while allowing known product gaps to improve."""
+async def test_all_core_probes_pass():
     results = await run()
     assert len(results) == len(probes())
-    assert all(
-        result.passed
-        for result in results
-        if result.name
-        in {
-            "namespace-isolation",
-            "metadata-isolation",
-            "semantic-version-visibility",
-            "episodes-remain-distinct",
-            "unrelated-query-abstains",
-        }
-    )
-    for result in results:
-        if not result.passed:
-            assert result.missing or result.unexpected or result.limit_exceeded
+    assert all(result.passed for result in results), [r for r in results if not r.passed]
 
 
 def test_core_contracts_cover_product_invariants_and_pass_gold_outputs():

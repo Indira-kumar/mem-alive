@@ -11,8 +11,6 @@ import math
 import re
 from collections import Counter
 
-from simplemma import lemmatize
-
 from .schema.memory_schema import SearchResult
 
 EntityHit = tuple[str, float, list[str]]
@@ -24,6 +22,8 @@ def lemmas(text: str) -> list[str]:
     Unknown words, identifiers, and non-English text remain searchable as tokens;
     English dictionary lookup is not multilingual morphological analysis.
     """
+    from simplemma import lemmatize
+
     return [lemmatize(token, lang="en") for token in re.findall(r"\w+", text.lower())]
 
 

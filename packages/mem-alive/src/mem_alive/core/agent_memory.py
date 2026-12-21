@@ -9,13 +9,16 @@ import json
 import math
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from ..backend.sqlite_backend import SQLiteBackend
-from ..embedding.embedding_provider import EmbeddingProvider
-from ..inference import InferenceProvider
+from ..embedding.embedding_provider import EmbeddingProvider, validate_vectors
 from ..retrieval import lemmas, rerank
 from ..schema.memory_schema import Memory as Record
+
+if TYPE_CHECKING:
+    from ..inference import InferenceProvider
 
 
 def serialize(record: Record) -> dict:
@@ -59,19 +62,7 @@ class AgentMemory:
         self._write_lock = asyncio.Lock()
 
     async def _embed(self, texts: builtins.list[str]) -> builtins.list[builtins.list[float]]:
-        vectors = await self.embeddings.embed(texts)
-        if len(vectors) != len(texts):
-            raise ValueError("embedding provider returned the wrong number of vectors")
-        dimension = len(vectors[0]) if vectors else 0
-        for vector in vectors:
-            if (
-                not dimension
-                or len(vector) != dimension
-                or not all(math.isfinite(v) for v in vector)
-                or not any(vector)
-            ):
-                raise ValueError("embedding provider returned invalid vectors")
-        return vectors
+        return validate_vectors(await self.embeddings.embed(texts), len(texts))
 
     async def _entity_links(self, records: builtins.list[Record]) -> dict:
         if not records:
@@ -267,7 +258,9 @@ class AgentMemory:
                 await close()
         finally:
             try:
-                await self.embeddings.aclose()
+                close = getattr(self.embeddings, "aclose", None)
+                if close:
+                    await close()
             finally:
                 await self.db.aclose()
 
