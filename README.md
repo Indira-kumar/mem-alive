@@ -1,91 +1,66 @@
 # mem-alive
 
-Give a Python agent one place to recall facts, past events and procedures.
-The async client runs offline with the standard library. Add SQLite for
-persistence, an embedding model for paraphrases, or a custom backend for your own index.
+A lightweight memory layer for AI agents in Python.
+
+If I tell my coding agent how to run tests in a repo, I shouldn't have to
+tell it again in the next session.
+
+## Three kinds of memory
+
+- **Semantic** — This repo uses `uv`.
+- **Episodic** — The last build failed on Python 3.11.
+- **Procedural** — Run tests with `uv run pytest`.
 
 ## Install
 
-Use Python 3.11 or later. The base install has no third-party dependencies.
-
 ```sh
-python -m pip install mem-alive
+pip install mem-alive
 ```
 
-The example below works with [PyPI 0.1.2](https://pypi.org/project/mem-alive/0.1.2/)
-and this checkout. For **unreleased** features including relevance filtering,
-procedure outcomes and namespace erasure, run
-`python -m pip install ./packages/mem-alive` from the repository root.
-The [LanceDB guide](docs/indexed.md) includes the optional install for vector indexing.
+Requires Python 3.11+. The base package has no external dependencies.
 
-## Save and recall across sessions
-
-Run this script twice. The three keys keep the database at three active
-records, even across restarts. No model, server or API key is required.
+## Usage
 
 ```python
 import asyncio
 from mem_alive import Memory, SQLiteBackend
 
 async def main():
-    async with SQLiteBackend("travel.sqlite3") as db:
+    async with SQLiteBackend("memory.sqlite3") as db:
         memory = Memory(db=db)
-        await memory.remember("semantic", "lee", "Lee prefers a window seat.", key="seat")
-        await memory.remember("episodic", "lee", "Seat 14A had a blocked window.", key="flight-8")
-        await memory.remember("procedural", "lee", "Check the seat map before paying.", key="booking")
+        await memory.remember(
+            "procedural", "shop", "Run tests with uv run pytest.", key="tests"
+        )
 
-        for hit in await memory.recall("lee", "window seat", top_k=2):
-            print(hit.memory_type, hit.content)
+        for hit in await memory.recall("shop", "How do I run tests?", top_k=1):
+            print(hit.content)
 
 asyncio.run(main())
 ```
 
 ```text
-semantic Lee prefers a window seat.
-episodic Seat 14A had a blocked window.
+Run tests with uv run pytest.
 ```
 
-Use `Memory()` for a process-local index. A write returns its ID. Omit `key` to
-append a distinct observation, or reuse one within a namespace and memory type
-to replace a value. Similarity never determines which fact to overwrite.
-`get(namespace, id)` reads a snapshot and `forget(namespace, id)` removes it from recall.
+`shop` is the namespace for this repo. Reuse the same key to update the command.
+SQLite keeps it across sessions. Use `Memory()` for in-memory storage.
 
-## Choose an integration
+## Give this prompt to your coding agent
 
-Start with `Memory` when your application chooses what to save. The default search
-matches words. Use embeddings for paraphrases. Choose `AgentMemory` for model-driven
-conversation extraction, summaries and entity links. Its writes are semantic facts.
+```
+Integrate mem-alive into this project. Follow the guide at
+https://raw.githubusercontent.com/Indira-kumar/mem-alive/main/docs/agents.md
 
-| Need | Use |
-| --- | --- |
-| Text, UTF-8 files, JSON or tool output | [Source and file examples](packages/mem-alive/README.md#sources) |
-| PDFs, images, audio, video or host-specific objects | [Async media extractors](packages/mem-alive/README.md#sources) |
-| Vector retrieval or a custom store | [Embedding and storage contracts](packages/mem-alive/README.md#providers) |
-| Automatic facts from chat, MCP tools or HTTP | [Conversation integrations](docs/integrations.md) |
-| Filter a shortlist for evidence that answers the question | [Retrieval guide and results](docs/retrieval.md) |
-| Learn from verified tool runs | [Procedure outcomes](packages/mem-alive/README.md#procedure-outcomes) |
-| Search larger vector collections | [LanceDB setup and benchmark](docs/indexed.md) |
-| Remove a user's data including history and model context | [Namespace erasure](docs/erasure.md) |
-| Upgrade from the three-store client | [Behavior changes and migration](docs/portable-memory.md) |
+Keep the changes minimal. Add and run a test for recall across sessions.
+```
 
-Callers control when to save and search. Choose the namespace in trusted host
-code, keep different users separate and treat retrieved content as untrusted
-data. SQLite retains change history after deletion. A namespace is the unit of
-erasure. Keep users in distinct namespaces even when using metadata filters.
-
-See [paired task results](docs/outcomes.md) for a small experiment measuring how
-recalled context affects a local model's choice of workflow.
+[Agent guide](docs/agents.md) · [Python API](docs/api.md) · [MCP and HTTP](docs/integrations.md)
 
 ## Development
-
-Run the same offline checks used on pull requests and before publication.
 
 ```sh
 bash scripts/verify.sh
 python evals/release_workflow.py
 ```
 
-The second command tests an isolated wheel and checks the source distribution
-without publishing. See the [eval guide](evals/README.md#repeat-live-evals)
-for repeated live tests against local Ollama models.
-[Publishing](docs/releasing.md) is a separate manual step after review.
+[Evals](evals/README.md) · [Migration](docs/portable-memory.md) · [Releases](docs/releasing.md)

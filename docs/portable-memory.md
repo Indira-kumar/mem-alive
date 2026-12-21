@@ -1,6 +1,6 @@
 # Portable memory and migration
 
-Use [Memory](../packages/mem-alive/README.md) when your application chooses
+Use [Memory](api.md) when your application chooses
 what to remember. Use the [conversation integration](integrations.md) for
 turn extraction, summaries, entities and the existing MCP and HTTP tools.
 
@@ -38,7 +38,7 @@ the number of active records stays the same. Preserve the original event time
 with `occurred_at` when replaying an episode.
 
 Use `remember` for rules supplied by the host. To track independently checked
-results, see [procedure outcomes](../packages/mem-alive/README.md#procedure-outcomes).
+results, see [procedure outcomes](api.md#procedure-outcomes).
 Unkeyed corrections coexist until the host explicitly
 removes or replaces a record. Unsupported media, invalid embeddings and failed
 extractors propagate before the write. SQLite commits one record atomically.
