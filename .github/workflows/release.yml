@@ -1,5 +1,5 @@
 name: Publish to PyPI
-run-name: Publish mem-alive ${{ inputs.version }}
+run-name: "${{ inputs.publish && 'Publish' || 'Build' }} mem-alive ${{ inputs.version }}"
 
 on:
   workflow_dispatch:
@@ -8,13 +8,13 @@ on:
         description: "PyPI version to publish (for example, 0.1.2)"
         required: true
         type: string
+      publish:
+        description: "Upload the verified distributions to PyPI"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-
-concurrency:
-  group: pypi-release
-  cancel-in-progress: false
 
 jobs:
   build:
@@ -25,10 +25,10 @@ jobs:
           RELEASE_REF: ${{ github.ref }}
         run: test "$RELEASE_REF" = refs/heads/main
 
-      - name: Check out latest main
+      - name: Check out the dispatched commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Install uv
@@ -58,8 +58,12 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: inputs.publish
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: pypi-release
+      cancel-in-progress: false
     environment: pypi
     permissions:
       id-token: write

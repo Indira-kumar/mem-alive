@@ -24,10 +24,12 @@ def evaluate() -> None:
         "workflow_dispatch:",
         "RELEASE_VERSION: ${{ inputs.version }}",
         'test "$RELEASE_REF" = refs/heads/main',
+        "ref: ${{ github.sha }}",
         'uv version --package mem-alive --frozen "$RELEASE_VERSION"',
         "uv build --package mem-alive --no-sources",
         "bash scripts/verify.sh",
         "uv run --no-project --isolated --offline --with dist/*.whl python -I evals/portable.py",
+        "  publish:\n    if: inputs.publish\n",
         "needs: build",
         "environment: pypi",
         "id-token: write",
@@ -35,6 +37,8 @@ def evaluate() -> None:
     ):
         assert requirement in workflow, f"Release workflow is missing: {requirement}"
 
+    publish_input = workflow.split("      publish:\n", 1)[1].split("\n\n", 1)[0]
+    assert "type: boolean" in publish_input and "default: false" in publish_input
     assert workflow.index("--with dist/*.whl") < workflow.index("actions/upload-artifact@")
     checks = (ROOT / "scripts/verify.sh").read_text()
     for module in ("core --strict", "portable", "sqlite", "agent_memory", "hybrid", "mcp"):
@@ -101,7 +105,8 @@ def evaluate() -> None:
             assert source_metadata["project"]["version"] == VERSION
 
     print(
-        f"PASS: invalid version rejected, both distributions verified, {VERSION} wheel eval passed"
+        f"PASS: opt-in publishing, dispatched commit, invalid version rejected, "
+        f"both distributions verified, {VERSION} wheel eval passed"
     )
 
 
