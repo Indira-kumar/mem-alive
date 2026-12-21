@@ -91,7 +91,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Local persistent memory MCP server")
     parser.add_argument("--db", required=True, help="Path to the local SQLite database")
-    parser.add_argument("--namespace", required=True, help="Fixed project or agent scope")
+    parser.add_argument("--namespace", required=True, help="Fixed memory namespace")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Ollama inference model")
     parser.add_argument("--embedding-model", default="embeddinggemma")
     parser.add_argument("--base-url", default="http://localhost:11434")

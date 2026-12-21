@@ -1,0 +1,16 @@
+[project]
+name = "mem-alive-coding"
+version = "0.1.0.dev0"
+description = "Local repository memory for coding assistants over MCP."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["mem-alive>=0.2.0.dev1", "mcp>=1.30,<2", "pydantic>=2,<3"]
+
+[project.scripts]
+mem-alive-coding = "mem_alive_coding.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

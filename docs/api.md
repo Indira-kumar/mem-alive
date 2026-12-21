@@ -1,9 +1,43 @@
 # Python API
 
-Start with the [quickstart](../README.md) or the [agent integration guide](agents.md).
+Start with the [quickstart](../README.md) or the [integration guide](agents.md).
 The examples below use the current checkout. For features missing from your
 installed version, run `python -m pip install ./packages/mem-alive` from the
 repository root.
+
+## Scopes, keys and search
+
+Share one `Memory` client across requests. After authorizing access, call
+`memory.scope(namespace)` to get a `ScopedMemory` view. The view keeps the
+namespace fixed across calls, including concurrent requests. It shares the
+client's backend, providers and extractors. The caller closes those resources
+after all requests finish. A scope prevents accidental mix-ups. Your host
+still controls access.
+
+```python
+from mem_alive import Memory
+
+async def lesson(memory: Memory, student_id: str):
+    student = memory.scope(f"student:{student_id}")
+    await student.remember("semantic", "Prefers diagrams", key="format")
+    event_id = await student.remember("episodic", "Practiced adding fractions")
+    preference = await student.get_by_key("semantic", "format")
+    history = await student.recall("fractions", memory_type="episodic")
+    return preference, history, event_id
+```
+
+| Operation on a scoped view | Result |
+| --- | --- |
+| `remember(memory_type, content, *, key=None, metadata=None, occurred_at=None)` | ID for a new observation or a replacement in the same slot |
+| `get_by_key(memory_type, key)` | Active record or `None`, using exact identity without a model call |
+| `recall(query, *, metadata=None, top_k=5, memory_type=None, threshold=0.3, relevance_filter=None)` | Ranked list of hits, possibly empty |
+| `get(memory_id)` | Stored snapshot or `None` |
+| `forget(memory_id)` | Removes one active record |
+| `record_outcome(key, procedure, *, attempt_id, success)` | Procedure with observed results, or `None` before the first success |
+
+The explicit namespace API below remains available, including
+`memory.get_by_key(namespace, memory_type, key)`. Whole-scope erasure stays
+on the parent client.
 
 Use a key for a known setting or repeat delivery of the same event. Omit it
 for independent observations. For free-form conversation, `AgentMemory.add`
@@ -25,8 +59,8 @@ from mem_alive import Memory, Source
 async def capture(memory: Memory, path: str, result: dict):
     notes = await Source.from_file(path, media_type="text/markdown")
     await memory.remember("semantic", "shop", notes)
-    event = Source(result, "application/json", uri="tool://deploy/42")
-    return await memory.remember("episodic", "shop", event, key="deploy-42")
+    event = Source(result, "application/json", uri="orders://delivery/42")
+    return await memory.remember("episodic", "shop", event, key="delivery-42")
 ```
 
 Connect any other medium with an async function that returns searchable text.
@@ -97,30 +131,36 @@ larger vector collections, install `mem-alive[lancedb]` and use the optional
 ## Procedure outcomes
 
 Use `remember("procedural", ...)` for a rule you supply. To track how often
-a procedure actually worked, pass observed tool results to `record_outcome`
+a procedure actually worked, pass observed results to `record_outcome`
 with an independent attempt ID for each execution. Available in RAM and SQLite.
 
 ```python
 from mem_alive import Memory
 
-async def after_check(memory: Memory, run_id: str, passed: bool):
+async def after_delivery(memory: Memory, run_id: str, passed: bool):
     await memory.record_outcome(
-        "shop", "queue-recovery-v1", "Restart a stalled worker and verify queue progress.",
+        "shop", "glass-v1", "Wrap glass in two layers of padding before shipping.",
         attempt_id=run_id, success=passed,
     )
-    return await memory.recall(
-        "shop", "stalled worker", {"status": "established"}, memory_type="procedural"
+    hits = await memory.recall(
+        "shop", "glass", {"status": "established"}, memory_type="procedural"
     )
+    return [hit for hit in hits if hit.outcome and hit.outcome.status == "established"]
 ```
 
 The first success creates a candidate. A second distinct success establishes
 it. Unfiltered recall includes candidates. Failures before the first success
 return `None`. Later failures remain visible in `metadata["attempts"]` without
-erasing prior evidence. The host verifies results and checks applicability.
+erasing prior evidence. For tracked procedures, `hit.outcome` exposes
+`status`, `attempts` and `successes` without individual attempt IDs. It is
+`None` for ordinary writes, even when they carry similarly named metadata.
+Imported records with inconsistent counts or status return no outcome
+summary. Recording another attempt against malformed evidence raises
+`ValueError`. The host verifies results and checks applicability.
 Reusing a recorded attempt ID with a different outcome raises `ValueError`. Use a
 new key for changed steps. The returned record ID works with `get` and `forget`.
 SQLite rejects a concurrent change with `ConcurrentWriteError`. Recheck the
-scope and the observation before retrying. See the [paired agent trials](outcomes.md).
+scope and the observation before retrying.
 
 ## Recall and lifecycle
 

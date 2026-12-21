@@ -43,12 +43,14 @@ def evaluate() -> None:
     checks = (ROOT / "scripts/verify.sh").read_text()
     for module in (
         "core --strict",
+        "platform",
         "portable",
         "sqlite",
         "indexed",
         "agent_memory",
         "hybrid",
         "mcp",
+        "coding_mcp",
     ):
         assert f"python -m evals.{module}" in checks, f"Missing eval: {module}"
 
@@ -99,18 +101,18 @@ def evaluate() -> None:
             "python",
             "-I",
         )
-        smoke = run(*wheel_python, str(ROOT / "evals/portable.py"), cwd=checkout)
-        assert smoke.returncode == 0, smoke.stdout + smoke.stderr
+        for script in ("portable.py", "platform.py"):
+            smoke = run(*wheel_python, str(ROOT / "evals" / script), cwd=checkout)
+            assert smoke.returncode == 0, smoke.stdout + smoke.stderr
         for guide in (ROOT / "README.md", package / "README.md"):
             markdown = guide.read_text()
             example = markdown.split("```python\n", 1)[1].split("```", 1)[0]
             demo = run(*wheel_python, "-c", example, cwd=checkout)
-            assert demo.returncode == 0 and demo.stdout.strip(), (guide, demo.stderr)
-            if guide == ROOT / "README.md":
-                expected = markdown.split("```text\n", 1)[1].split("```", 1)[0]
-                repeated = run(*wheel_python, "-c", example, cwd=checkout)
-                assert repeated.returncode == 0, repeated.stderr
-                assert demo.stdout == repeated.stdout == expected
+            assert demo.returncode == 0, (guide, demo.stderr)
+            expected = markdown.split("```text\n", 1)[1].split("```", 1)[0]
+            repeated = run(*wheel_python, "-c", example, cwd=checkout)
+            assert repeated.returncode == 0, repeated.stderr
+            assert demo.stdout == repeated.stdout == expected
 
         with tarfile.open(source, "r:gz") as archive:
             assert not any("/artifacts/" in name for name in archive.getnames())

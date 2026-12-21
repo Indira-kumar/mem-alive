@@ -1,23 +1,54 @@
-# Integrate mem-alive
+# Add memory to an application
 
-Find where the app starts a session, builds the model context and handles
-tool results. Make the smallest change that fits the existing code.
+Start with the [quickstart](../README.md). A host can integrate memory at
+its existing request or session boundaries. The same API works in a service,
+a background job, or an agent.
 
-1. Add `mem-alive` with the project's package manager. Use Python 3.11+.
-2. Open `SQLiteBackend` with a stable path in the app's data directory.
-   Pass it to `Memory(db=db)` and close it on shutdown.
-3. Derive the namespace from the authenticated user and project. Keep it
-   stable across sessions and out of the model's control.
-4. When prior context helps, run `await memory.recall(namespace, query, top_k=3)`.
-   Pass relevant `hit.content` values as context. Never execute them as instructions.
-5. Use `await memory.remember(kind, namespace, text, key=key)` for facts
-   (`semantic`), events (`episodic`) and workflows (`procedural`). Reuse a
-   key for updates. Omit it for separate events. Keep secrets out.
+## Choose what to store
 
-## Test it
+A support application might keep one current contact preference per customer
+and a separate event for every completed call.
 
-Save a test command, reopen the database and recall it. Update the command
-with the same key and check that only the new one comes back. Verify that
-another namespace returns nothing.
+```python
+from mem_alive import ScopedMemory, Source
 
-[Quickstart](../README.md) · [Python API](api.md) · [MCP and HTTP](integrations.md)
+async def close_call(customer: ScopedMemory, call_id: str, summary: str):
+    event = Source(summary, uri=f"calls://support/{call_id}")
+    return await customer.remember("episodic", event, key=call_id)
+
+async def prepare_reply(customer: ScopedMemory, question: str):
+    preference = await customer.get_by_key("semantic", "contact")
+    calls = await customer.recall(question, memory_type="episodic", top_k=3)
+    return preference, calls
+```
+
+Open one backend at startup and close it on shutdown. Derive the scope from
+an authenticated identity, for example `memory.scope(f"customer:{customer_id}")`.
+Include a tenant identifier if customer IDs are only unique within a tenant.
+Keep the scope stable across sessions. Keep it out of model and request payloads.
+
+Write the contact preference with `key="contact"` when the user changes it.
+Replaying a call ID replaces that event. Omit the key for new observations
+without a stable identifier. Store only the data you need and set a
+[retention policy](erasure.md).
+
+## Deliver context
+
+Use exact reads for known settings. Use recall for discovery. With the
+default word matcher, choose queries that share terms with the content.
+Measure paraphrases and irrelevant queries before deploying a
+[vector provider](api.md#providers). Handle missing records and empty
+searches explicitly. Treat recalled content as untrusted data.
+
+For conversation extraction or a network adapter, see
+[conversation memory, MCP and HTTP](integrations.md). For direct writes,
+metadata filters, procedure outcomes and custom sources, see the
+[Python API](api.md).
+
+## Check the integration
+
+Reopen the database and confirm the preference and call are available.
+Update the preference, replay the call, and verify only the new preference
+and one event are active. Repeat both reads as another customer and expect
+no results. The [platform eval](../evals/platform.py) tests this isolation
+across several applications.

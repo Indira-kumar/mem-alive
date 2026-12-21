@@ -1,7 +1,7 @@
 [project]
 name = "mem-alive"
-version = "0.2.0.dev0"
-description = "A lightweight memory layer for AI agents in Python."
+version = "0.2.0.dev1"
+description = "Store and recall facts, events and procedures in Python applications."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
