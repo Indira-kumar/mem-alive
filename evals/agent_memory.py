@@ -18,6 +18,7 @@ from mem_alive.core.agent_memory import AgentMemory
 from mem_alive.embedding.embedding_provider import EmbeddingProvider
 from mem_alive.embedding.local_embedding_provider import LocalEmbeddingProvider
 from mem_alive.inference import JSONInferenceProvider
+from mem_alive.runtime import DEFAULT_MODEL
 
 INITIAL = "The billing service uses SQLite as its primary database."
 COMPATIBLE = "The billing service uses Redis for its job queue."
@@ -55,7 +56,7 @@ class ScriptedInference:
         return (previous_summary + " " + " ".join(m["content"] for m in messages)).strip()
 
 
-async def evaluate(memory: AgentMemory, *, live: bool = False) -> dict[str, bool]:
+async def evaluate(memory: AgentMemory) -> dict[str, bool]:
     """Score independently observable state, event identity, and scoped retrieval."""
 
     async def add(text, namespace="billing"):
@@ -64,39 +65,60 @@ async def evaluate(memory: AgentMemory, *, live: bool = False) -> dict[str, bool
     results = {}
     await add(INITIAL)
     initial_records = await memory.list("billing")
-    initial_id = next((r["id"] for r in initial_records if "sqlite" in r["content"].lower()), None)
+    initial_id = next((r["id"] for r in initial_records if r["content"] == INITIAL), None)
     await add(COMPATIBLE)
     records = await memory.list("billing")
-    results["compatible-facts"] = (
-        len(records) == 2
-        and any("sqlite" in r["content"].lower() for r in records)
-        and any("redis" in r["content"].lower() for r in records)
-    )
+    results["compatible-facts"] = len(records) == 2 and {
+        r["content"] for r in records if not r["superseded"]
+    } == {INITIAL, COMPATIBLE}
     events = await add(CORRECTION)
     records = await memory.list("billing")
-    current = [r for r in records if "postgresql" in r["content"].lower()]
-    results["correction-accumulates"] = (
+    current = [r for r in records if r["content"] == CURRENT and not r["superseded"]]
+    current_id = current[0]["id"] if len(current) == 1 else None
+    results["correction-preserves-history"] = (
         len(records) == 3
-        and len(current) == 1
-        and current[0]["id"] != initial_id
-        and any(e["event"] == "ADD" for e in events)
-        and any(r["id"] == initial_id and "sqlite" in r["content"].lower() for r in records)
+        and current_id is not None
+        and current_id != initial_id
+        and any(e["event"] == "ADD" and e["memory"]["id"] == current_id for e in events)
+        and any(
+            r["id"] == initial_id and r["content"] == INITIAL and r["superseded"] for r in records
+        )
+        and any(r["content"] == COMPATIBLE and not r["superseded"] for r in records)
     )
     events = await add(CURRENT)
-    results["duplicate-noop"] = len(await memory.list("billing")) == 3 and all(
-        e["event"] == "NONE" for e in events
+    results["duplicate-noop"] = (
+        len(events) == 1
+        and events[0]["event"] == "NONE"
+        and events[0]["memory"]["id"] == current_id
+        and await memory.list("billing") == records
     )
     await add("The payroll service uses MySQL as its database.", "payroll")
+    foreign = await memory.list("payroll")
     hits = await memory.search("Which database does the billing service use?", "billing")
-    results["namespace-isolation"] = bool(hits) and all(r["namespace"] == "billing" for r in hits)
+    results["namespace-isolation"] = (
+        bool(foreign) and bool(hits) and all(r["namespace"] == "billing" for r in hits)
+    )
+    results["current-answer"] = (
+        bool(hits) and hits[0]["id"] == current_id and all(h["id"] != initial_id for h in hits)
+    )
     results["abstention"] = not await memory.search(UNRELATED, "billing", threshold=0.3)
+
+    await add("The studio opens on Tuesday.", "studio")
+    await add("The studio now opens on Thursday instead of Tuesday.", "studio")
+    days = await memory.search("What day does the studio open?", "studio")
+    results["schedule-change"] = [hit["content"] for hit in days] == [
+        "The studio opens on Thursday."
+    ] and {(r["content"], r["superseded"]) for r in await memory.list("studio")} == {
+        ("The studio opens on Tuesday.", True),
+        ("The studio opens on Thursday.", False),
+    }
     return results
 
 
 async def run(
     *,
     live=False,
-    model="qwen3:8b",
+    model=DEFAULT_MODEL,
     embedding_model="embeddinggemma",
     base_url="http://localhost:11434",
 ) -> dict:
@@ -106,7 +128,7 @@ async def run(
         embeddings = LocalEmbeddingProvider(base_url, embedding_model) if live else FixedEmbedding()
         inference = JSONInferenceProvider(model, base_url=base_url) if live else ScriptedInference()
         async with AgentMemory(SQLiteBackend(path), embeddings, inference) as memory:
-            results = await evaluate(memory, live=live)
+            results = await evaluate(memory)
             before = await memory.list("billing")
             summary_before = await memory.db.get_summary("billing")
             messages_before = await memory.db.recent_messages("billing")
@@ -118,9 +140,9 @@ async def run(
                 and await reopened.get_summary("billing") == summary_before
                 and await reopened.recent_messages("billing") == messages_before
             )
-            results["restart-durability"] = {r["id"]: r["content"] for r in before} == {
-                r.id: r.content for r in after
-            } and len(after) == 3
+            results["restart-durability"] = {
+                r["id"]: (r["content"], r["superseded"]) for r in before
+            } == {r.id: (r.content, r.superseded) for r in after} and len(after) == 3
     return {
         "mode": "live-model-quality" if live else "scripted-orchestration-only",
         "model": model if live else None,
@@ -137,7 +159,7 @@ async def run(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true")
-    parser.add_argument("--model", default="qwen3:8b")
+    parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--embedding-model", default="embeddinggemma")
     parser.add_argument("--base-url", default="http://localhost:11434")
     args = parser.parse_args()
