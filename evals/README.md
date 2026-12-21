@@ -94,12 +94,37 @@ These checks exercise the conversation path separately from portable recall.
 
 Run these with `uv run --package mem-alive --all-extras --group dev python -m`:
 
-- `evals.sqlite`: nine deterministic persistence, isolation, context/entity, audit, and concurrency checks.
-- `evals.agent_memory`: seven deterministic pipeline checks with scripted inference; `--live` selects real Ollama models and embeddings.
+- `evals.sqlite` covers eleven persistence, isolation, entity cleanup, audit, identity and concurrency checks.
+- `evals.agent_memory` runs nine conversation checks. Scripted inference is the default. Use `--live` for Ollama extraction and embeddings.
 - `evals.hybrid`: five ranking checks, including candidate boundaries and independently computed entity weights.
 - `evals.mcp`: nine real MCP SDK/HTTP protocol checks over persistent SQLite.
 
-Deterministic modes isolate behavior and do not establish model quality.
-Live runs report provider/model/settings/date and exit nonzero for unavailable
-services, malformed model responses, or failed quality criteria. See the
-[design record](../docs/local-agent-memory.md) for release boundaries and evidence.
+Deterministic runs isolate orchestration from model quality. The grader
+mutation tests supply a false correction containing the expected word, a
+stale search hit and a missing duplicate event. Each must fail its check.
+
+## Repeat live evals
+
+With Ollama running, install `embeddinggemma` and `qwen3:4b`. From the
+repository root, run the default five trials per suite.
+
+```sh
+uv run --locked --package mem-alive --extra agent python -m evals.live
+```
+
+For machines with other local models, pass their exact Ollama names.
+The following reproduces the [recorded configurations](../docs/portable-memory.md#live-repeatability)
+when those local 16K variants are installed.
+
+```sh
+uv run --locked --package mem-alive --extra agent python -m evals.live \
+  --trials 5 --models qwen3:4b qwen3:4b-16k qwen3:14b-16k
+```
+
+The runner executes portable retrieval once per trial and conversation
+extraction once per model per trial, sequentially. Each uses a fresh database.
+Every completed trial prints one JSON line. A failed assertion in any trial
+fails the run even when the next trial passes. Exit 1 means a quality or
+validation failure and exit 2 reports a model service error. No model output
+is substituted or retried. Live runs are opt-in so pull requests can run
+the offline gates without model weights.

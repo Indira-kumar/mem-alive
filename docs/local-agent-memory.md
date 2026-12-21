@@ -1,5 +1,10 @@
 # Local agent memory: design and acceptance record
 
+This document records the original implementation. For the current contract,
+see [conversation memory](integrations.md) and the [migration and live verification
+record](portable-memory.md). The current version replaces additive-only capture
+for explicit corrections and uses per-namespace locks.
+
 ## Contract and sources
 
 The owner requested the architecture in Hugging Face's video, a usable local MCP,

@@ -24,7 +24,14 @@ asyncio.run(main())
 ```
 
 Use `async with SQLiteBackend("memory.sqlite3") as db:` and `Memory(db=db)`
-for persistence. The host owns any database and provider it injects.
+for persistence. The host owns any database and provider it injects into `Memory`.
+
+Use a key for a known setting or repeat delivery of the same event. Omit it
+for independent observations. For free-form conversation, `AgentMemory.add`
+extracts facts without keys and can supersede a matching inferred observation
+when the user explicitly replaces one value. The prior record stays inspectable.
+See the [conversation guide](https://github.com/Indira-kumar/mem-alive/blob/main/docs/integrations.md)
+for supported phrasing and model requirements.
 
 ## Sources
 
@@ -105,11 +112,13 @@ and `Query` types.
 
 An index can use `query.vector` and `query.text` to narrow the pool. The client
 reranks it and applies one global limit. Both built-in stores scan exactly.
+The `lancedb` extra installs the third-party client only. Supply your own
+`StorageBackend` adapter to use it.
 
 ## Recall and lifecycle
 
-- Use a host-controlled namespace for each isolation boundary. A namespace
-  partitions data. The host must authorize access.
+- Use a host-controlled namespace for each isolation boundary. Whitespace
+  is significant. The host must authorize access to each namespace.
 - `remember` returns the record ID. Unkeyed writes append. The same `key`
   replaces the whole record in one namespace and kind, including metadata.
   Supply a timezone-aware `occurred_at` for a past event.
@@ -122,5 +131,6 @@ reranks it and applies one global limit. Both built-in stores scan exactly.
 - `get(namespace, memory_id)` reads the stored snapshot. `forget(namespace, memory_id)`
   removes active data. SQLite keeps an audit history, including deleted text.
 
-For model-driven conversation extraction, MCP or HTTP, see the
-[integration guide](https://github.com/Indira-kumar/mem-alive/blob/main/docs/integrations.md).
+Back up older SQLite databases before opening them. Opening a version 1 or
+2 database upgrades its index to schema version 3. Older clients cannot
+open the upgraded database.

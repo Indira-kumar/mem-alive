@@ -53,15 +53,14 @@ exact scans suited to local collections.
 
 ## Development
 
+Run the same offline checks used on pull requests and before publication.
+
 ```sh
-uv run --locked --package mem-alive --all-extras --group dev pytest -q
-uv run --locked --package mem-alive --all-extras --group dev ruff check .
-uv run --locked --package mem-alive --all-extras --group dev ty check
-uv run --locked --package mem-alive --all-extras --group dev python -m evals.core --strict
-uv run --locked --package mem-alive --all-extras --group dev python -m evals.portable
-uv build --package mem-alive --no-sources
+bash scripts/verify.sh
 python evals/release_workflow.py
 ```
 
-See the [eval guide](evals/README.md) for live models and integration checks.
+The second command tests an isolated wheel and checks the source distribution
+without publishing. See the [eval guide](evals/README.md#repeat-live-evals)
+for repeated live tests against local Ollama models.
 [Publishing](docs/releasing.md) is a separate manual step after review.

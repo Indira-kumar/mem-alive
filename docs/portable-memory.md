@@ -37,14 +37,18 @@ write wins. Replays can refresh timestamps and add SQLite history even when
 the number of active records stays the same. Preserve the original event time
 with `occurred_at` when replaying an episode.
 
-A procedure is a rule the host chose to store. The client does not certify that
+With `Memory`, a procedure is a rule the host chose to store. The client does not certify that
 the steps worked. Unkeyed corrections coexist until the host explicitly
 removes or replaces a record. Unsupported media, invalid embeddings and failed
 extractors propagate before the write. SQLite commits one record atomically.
 Cancellation during a worker-thread commit can arrive after the write succeeds.
 
-The SQLite schema stays at version 2. Records without source fields read as
-plain text. Use the original provider for an existing vector database. Pass
+Back up existing databases before upgrading. The first open migrates SQLite
+schema versions 1 and 2 to version 3 in a transaction. The unique index now
+covers active conversation hashes and metadata, so a superseded statement
+can be asserted again. Historical payloads stay intact. Old records without
+inference provenance remain ineligible for automatic supersession.
+Records without source fields read as plain text. Use the original provider for an existing vector database. Pass
 `embedding_model` to SQLite to bind a model identity, since dimensions alone
 cannot identify a model. Lexical databases reserve dimension zero. Changing
 the embedding space requires reindexing in a separate database. Do not write
@@ -67,28 +71,41 @@ index or inference-time reranker.
 
 | Behavior | Evidence |
 | --- | --- |
+| Offline checks | Python 3.11.16, 3.12.14, 3.13.13 and 3.14.11 each passed 208 tests, Ruff, ty, all six offline evals and the release dry run. |
 | Global ranking, isolation, retention and keyed replacement | `evals.core --strict` passed 7/7 with fixed vectors. The previous baseline was 5/7. The version scenario now explicitly keys the two writes. |
 | Offline media, file input, filters, replay, deletion and restart | `evals.portable` passed 11/11 in SQLite, including a fixture captioner. |
 | Live paraphrases and abstention | `evals.portable --live` passed 9/9 with local Ollama `embeddinggemma:latest` (85462619ee72), threshold 0.3 and top-1 queries for all three types. |
-| Conversation integration | The scripted lifecycle passed 7/7. SQLite passed 9/9, hybrid ranking 5/5 and MCP/HTTP 9/9. |
-| Optional live conversation extraction | Variable. The final three `qwen3:4b-16k` trials passed 3/7, 3/7 and 7/7 checks. Both `qwen3:14b-16k` trials passed 5/7. |
-| Upgrade | Opened a SQLite database written by upstream commit `c3e9bc1`, recalled an existing vector record, read its history and added a new observation. |
+| Conversation integration | The scripted lifecycle passed 9/9. SQLite passed 11/11, hybrid ranking 5/5 and MCP/HTTP 9/9. |
+| Upgrade | Verified opening earlier SQLite databases, retaining records and audit history, and reasserting a retired value. |
 | Distribution | The [release dry run](../evals/release_workflow.py) built both archives and ran the offline eval from an isolated wheel. |
 
-Ollama rejected the original large summary grammar and once produced a
-misaligned entity response. Summary length is now checked in Python. Entity
-requests specify one group per input, with response validation retained.
-Ollama structured generation requests set `think=false`.
+### Live repeatability
 
-To reproduce the separate conversation check, run
-`uv run --package mem-alive --extra agent python -m evals.agent_memory --live --model qwen3:4b-16k`
-or select `qwen3:14b-16k`. Both used Ollama 0.30.11, model IDs 839107ed7441 and
-d19004a0061d respectively, `embeddinggemma`, temperature 0 and threshold 0.3.
-The smaller model sometimes repeated a fact from context and missed the next
-observation. The larger one restated existing facts differently. Exact-text
-deduplication then admitted extra records. A wrong record count also fails
-the restart check, even if every record survives on disk. Automatic extraction
-remains model-dependent. Use direct keyed writes when the host knows the facts.
+The earlier extractor sometimes copied context or retained two versions of a
+correction. Three 4B trials scored 3/7, 3/7 and 7/7. Two 14B trials scored
+5/7 each. The new prompt puts the current messages last and uses the UTC day
+without a varying time of day. [Reconciliation](integrations.md#what-a-correction-does)
+checks the source, the extracted claim and a matching prior observation
+before replacing a value. Model output alone never selects a record to remove.
+
+Run the [repeated live checks](../evals/README.md#repeat-live-evals) with Ollama
+0.30.11, temperature 0, thinking disabled and threshold 0.3. Every trial starts
+with a fresh SQLite database. Real embeddings use `embeddinggemma` (85462619ee72).
+
+| Eval | Model ID | Trials passing every check |
+| --- | --- | --- |
+| Portable retrieval | `embeddinggemma` | 5/5 with 9 checks each |
+| Conversation | `qwen3:4b` (359d7dd4bcda) | 5/5 with 9 checks each |
+| Conversation | `qwen3:4b-16k` (839107ed7441) | 5/5 with 9 checks each |
+| Conversation | `qwen3:14b-16k` (d19004a0061d) | 5/5 with 9 checks each |
+
+An additional probe supplied 2027-02-17 as the extraction context date.
+Each of the three inference configurations passed all nine checks once.
+The 16K names identify local Ollama configurations. Use the stock 4B model
+for a fresh installation. The suite checks a database change and a schedule
+change, compatible facts, exact duplicate identity, stale results, namespace
+isolation, abstention and restart durability. Passing these cases gives no
+guarantee about unseen wording, languages or models.
 
 Run the [development commands](../README.md#development) and [eval commands](../evals/README.md)
 to reproduce these checks. The travel example is a small end-to-end probe.
