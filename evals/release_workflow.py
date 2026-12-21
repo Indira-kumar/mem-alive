@@ -41,7 +41,15 @@ def evaluate() -> None:
     assert "type: boolean" in publish_input and "default: false" in publish_input
     assert workflow.index("--with dist/*.whl") < workflow.index("actions/upload-artifact@")
     checks = (ROOT / "scripts/verify.sh").read_text()
-    for module in ("core --strict", "portable", "sqlite", "agent_memory", "hybrid", "mcp"):
+    for module in (
+        "core --strict",
+        "portable",
+        "sqlite",
+        "indexed",
+        "agent_memory",
+        "hybrid",
+        "mcp",
+    ):
         assert f"python -m evals.{module}" in checks, f"Missing eval: {module}"
 
     with tempfile.TemporaryDirectory() as temporary_dir:
@@ -80,7 +88,7 @@ def evaluate() -> None:
             source_file = package / "src/mem_alive/core/memory.py"
             assert archive.read("mem_alive/core/memory.py") == source_file.read_bytes()
 
-        smoke = run(
+        wheel_python = (
             "uv",
             "run",
             "--no-project",
@@ -90,12 +98,16 @@ def evaluate() -> None:
             str(wheel),
             "python",
             "-I",
-            str(ROOT / "evals/portable.py"),
-            cwd=checkout,
         )
+        smoke = run(*wheel_python, str(ROOT / "evals/portable.py"), cwd=checkout)
         assert smoke.returncode == 0, smoke.stdout + smoke.stderr
+        for guide in (ROOT / "README.md", package / "README.md"):
+            example = guide.read_text().split("```python\n", 1)[1].split("```", 1)[0]
+            demo = run(*wheel_python, "-c", example, cwd=checkout)
+            assert demo.returncode == 0 and demo.stdout.strip(), (guide, demo.stderr)
 
         with tarfile.open(source, "r:gz") as archive:
+            assert not any("/artifacts/" in name for name in archive.getnames())
             (project_file,) = (
                 member for member in archive.getmembers() if member.name.endswith("/pyproject.toml")
             )
@@ -106,7 +118,7 @@ def evaluate() -> None:
 
     print(
         f"PASS: opt-in publishing, dispatched commit, invalid version rejected, "
-        f"both distributions verified, {VERSION} wheel eval passed"
+        f"both distributions verified, {VERSION} wheel eval and both README examples passed"
     )
 
 

@@ -9,6 +9,7 @@ run=(uv run --locked --package mem-alive --all-extras --group dev)
 "${run[@]}" python -m evals.core --strict
 "${run[@]}" python -m evals.portable
 "${run[@]}" python -m evals.sqlite
+"${run[@]}" python -m evals.indexed
 "${run[@]}" python -m evals.agent_memory
 "${run[@]}" python -m evals.hybrid
 "${run[@]}" python -m evals.mcp
