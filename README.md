@@ -1,66 +1,66 @@
 # mem-alive
 
-Give a Python agent one place to recall facts, past events and procedures.
-The async client runs offline with the standard library. Add SQLite for
-persistence, an embedding model for paraphrases, or a custom backend for your own index.
+A lightweight memory layer for AI agents in Python.
 
-## Try it from this branch
+If I tell my coding agent how to run tests in a repo, I shouldn't have to
+tell it again in the next session.
 
-Python 3.11 or later is required. From the repository root, run
-`python -m pip install ./packages/mem-alive`. The code below runs without a server or API key.
+## Three kinds of memory
+
+- **Semantic** — This repo uses `uv`.
+- **Episodic** — The last build failed on Python 3.11.
+- **Procedural** — Run tests with `uv run pytest`.
+
+## Install
+
+```sh
+pip install mem-alive
+```
+
+Requires Python 3.11+. The base package has no external dependencies.
+
+## Usage
 
 ```python
 import asyncio
 from mem_alive import Memory, SQLiteBackend
 
 async def main():
-    async with SQLiteBackend("travel.sqlite3") as db:
+    async with SQLiteBackend("memory.sqlite3") as db:
         memory = Memory(db=db)
-        await memory.remember("semantic", "lee", "Lee prefers a window seat.", key="seat")
-        await memory.remember("episodic", "lee", "Seat 14A had a blocked window.", key="flight-8")
-        await memory.remember("procedural", "lee", "Check the seat map before paying.", key="booking")
+        await memory.remember(
+            "procedural", "shop", "Run tests with uv run pytest.", key="tests"
+        )
 
-        for hit in await memory.recall("lee", "window seat", top_k=2):
-            print(hit.memory_type, hit.content)
+        for hit in await memory.recall("shop", "How do I run tests?", top_k=1):
+            print(hit.content)
 
 asyncio.run(main())
 ```
 
 ```text
-semantic Lee prefers a window seat.
-episodic Seat 14A had a blocked window.
+Run tests with uv run pytest.
 ```
 
-Use `Memory()` for a process-local index. A write returns its ID. Omit `key` to
-append a distinct observation, or reuse one within a namespace and memory type
-to replace a value. Similarity never determines which fact to overwrite.
-`get(namespace, id)` reads a snapshot and `forget(namespace, id)` removes it from recall.
+`shop` is the namespace for this repo. Reuse the same key to update the command.
+SQLite keeps it across sessions. Use `Memory()` for in-memory storage.
 
-## Choose an integration
+## Give this prompt to your coding agent
 
-| Need | Use |
-| --- | --- |
-| Text, UTF-8 files, JSON or tool output | [Source and file examples](packages/mem-alive/README.md#sources) |
-| PDFs, images, audio, video or host-specific objects | [Async media extractors](packages/mem-alive/README.md#sources) |
-| Vector retrieval or a custom store | [Embedding and storage contracts](packages/mem-alive/README.md#providers) |
-| Automatic facts from chat, MCP tools or HTTP | [Conversation integrations](docs/integrations.md) |
-| Upgrade from the three-store client | [Behavior changes and migration](docs/portable-memory.md) |
+```
+Integrate mem-alive into this project. Follow the guide at
+https://raw.githubusercontent.com/Indira-kumar/mem-alive/main/docs/agents.md
 
-Callers control when to save and search. Choose the namespace in trusted host
-code, keep different users separate and treat retrieved content as untrusted
-data. SQLite retains change history after deletion. Both bundled stores use
-exact scans suited to local collections.
+Keep the changes minimal. Add and run a test for recall across sessions.
+```
+
+[Agent guide](docs/agents.md) · [Python API](docs/api.md) · [MCP and HTTP](docs/integrations.md)
 
 ## Development
-
-Run the same offline checks used on pull requests and before publication.
 
 ```sh
 bash scripts/verify.sh
 python evals/release_workflow.py
 ```
 
-The second command tests an isolated wheel and checks the source distribution
-without publishing. See the [eval guide](evals/README.md#repeat-live-evals)
-for repeated live tests against local Ollama models.
-[Publishing](docs/releasing.md) is a separate manual step after review.
+[Evals](evals/README.md) · [Migration](docs/portable-memory.md) · [Releases](docs/releasing.md)

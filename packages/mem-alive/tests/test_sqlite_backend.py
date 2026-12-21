@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
+from mem_alive.backend.codec import encode
 from mem_alive.backend.sqlite_backend import ConcurrentWriteError, SQLiteBackend
 from mem_alive.schema.memory_schema import Memory
 
@@ -262,7 +263,7 @@ async def test_auxiliary_writes_roll_back_with_failed_entity_dimension(tmp_path)
 async def test_v1_database_migrates_without_losing_history_or_dimension(tmp_path):
     path = tmp_path / "memory.db"
     original = memory()
-    old_record = json.loads(SQLiteBackend._encode(original))
+    old_record = json.loads(encode(original))
     old_record.pop("content_hash")
     old_record.pop("keywords")
     payload = json.dumps(old_record)
@@ -419,7 +420,7 @@ async def test_v2_retired_hash_is_inspectable_and_does_not_block_reassertion(tmp
             PRAGMA user_version=2;
         """)
         connection.execute(
-            "INSERT INTO memories VALUES ('project','old',?)", (SQLiteBackend._encode(retired),)
+            "INSERT INTO memories VALUES ('project','old',?)", (encode(retired),)
         )
     active = replace(retired, id="new", superseded=False)
     async with SQLiteBackend(path) as db:

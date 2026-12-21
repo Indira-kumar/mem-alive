@@ -161,5 +161,6 @@ matching for other languages. Models receive conversation data, so choose
 an endpoint suitable for the data you store.
 
 Delete removes active memories and their entity links. History, summaries and
-recent messages can retain previous content. Protect the database and its WAL
+recent messages can retain previous content. To reset the entire scope use
+[`purge_namespace`](erasure.md) from the trusted Python host. Protect the database and its WAL
 files accordingly.

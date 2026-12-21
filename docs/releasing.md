@@ -12,8 +12,8 @@ The environment name and trusted publisher fields must match the workflow exactl
 ## Release
 
 1. Merge the intended code into `main`.
-2. Open **Actions → Publish to PyPI → Run workflow**. Select `main` and enter an unused [PEP 440](https://packaging.python.org/en/latest/specifications/version-specifiers/) version, for example `0.1.2`. Leave **Upload the verified distributions to PyPI** unchecked for a rehearsal. The run's **Artifacts** section contains the wheel and source distribution.
+2. Open **Actions → Publish to PyPI → Run workflow**. Select `main` and enter an unused [PEP 440](https://packaging.python.org/en/latest/specifications/version-specifiers/) version, for example `0.2.0`. Leave **Upload the verified distributions to PyPI** unchecked for a rehearsal. The run's **Artifacts** section contains the wheel and source distribution.
 3. When ready to release, dispatch the workflow with the upload option checked. The build job runs the test, lint, type, and eval gates, then builds both distributions and tests the installed wheel in isolation. The separate publish job uploads the artifacts from that same run through the `pypi` environment.
-4. Confirm the version on [PyPI](https://pypi.org/project/mem-alive/) and install it with `python -m pip install mem-alive==0.1.2`, substituting the version you published.
+4. Confirm the version on [PyPI](https://pypi.org/project/mem-alive/) and install it with `python -m pip install mem-alive==0.2.0`, substituting the version you published.
 
-For a local rehearsal, run `python evals/release_workflow.py`. The eval builds both distributions in a temporary checkout and runs the portable eval against the installed wheel.
+For a local rehearsal, run `python evals/release_workflow.py`. The eval builds both distributions in a temporary checkout and runs the portable eval and both README quickstarts against the installed wheel. The checkout uses a development version so local builds can be distinguished from published releases. When publishing, update the repository README to identify which features are available on PyPI.

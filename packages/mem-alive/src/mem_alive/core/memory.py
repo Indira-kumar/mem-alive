@@ -1,12 +1,14 @@
 """One async write and retrieval path for all memory types."""
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
+from functools import partial
 from typing import get_args
 from uuid import uuid4
 
 from ..backend.in_memory_backend import InMemoryBackend
+from ..backend.sqlite_backend import SQLiteBackend
 from ..backend.storage_backend_interface import StorageBackend
 from ..embedding.embedding_provider import EmbeddingProvider, validate_vectors
 from ..schema.memory_schema import Hit, MemoryType, Query, require_text, snapshot_scope
@@ -56,6 +58,10 @@ class Memory:
         if not isinstance(timestamp, datetime) or timestamp.utcoffset() is None:
             raise ValueError("occurred_at must be timezone-aware")
         source = fact if isinstance(fact, Source) else Source(fact)
+        db = self._db
+        upsert = db.upsert
+        if isinstance(db, (InMemoryBackend, SQLiteBackend)):
+            upsert = partial(db.upsert, generation=await db.purge_generation(namespace))
         content = await self._content(source)
         record = Record(
             id=identifier,
@@ -68,8 +74,62 @@ class Memory:
             source=source.uri,
             media_type=source.media_type.lower(),
         )
-        await self._db.upsert(record)
+        await upsert(record)
         return identifier
+
+    async def record_outcome(
+        self,
+        namespace: str,
+        key: str,
+        procedure: str,
+        *,
+        attempt_id: str,
+        success: bool,
+    ) -> Record | None:
+        """Track verified tool outcomes for one immutable procedure in RAM or SQLite.
+
+        One success creates a candidate, two independent successes establish it.
+        Failures before the first success create no recommendation. Later failures
+        remain visible alongside successes. Supply stable, host-verified attempt IDs.
+        """
+        require_text(namespace, "namespace")
+        identifier = "outcome:" + require_text(key, "key")
+        require_text(procedure, "procedure")
+        require_text(attempt_id, "attempt_id")
+        if type(success) is not bool:
+            raise ValueError("success must be a boolean")
+        db = self._db
+        if not isinstance(db, (InMemoryBackend, SQLiteBackend)):
+            raise NotImplementedError("Recording outcomes requires RAM or SQLite")
+        revision = (
+            await db.revision(namespace)
+            if isinstance(db, SQLiteBackend)
+            else await db.purge_generation(namespace)
+        )
+        record = await self.get(namespace, identifier)
+        if record is None:
+            if not success:
+                return None
+            vector = await self._vector(procedure)
+            # Another coroutine may have written the first observation during embedding.
+            record = await self.get(namespace, identifier) or Record(
+                identifier, procedure, vector, {"attempts": {}}, "procedural", namespace
+            )
+        if record.content != procedure:
+            raise ValueError("Use a new key when the procedure changes")
+        attempts = record.metadata["attempts"]
+        if attempt_id in attempts:
+            if attempts[attempt_id] != success:
+                raise ValueError("Conflicting result for an existing attempt")
+            return record
+        attempts[attempt_id] = success
+        record.metadata["status"] = "established" if sum(attempts.values()) >= 2 else "candidate"
+        record.updated_at = datetime.now(UTC)
+        if isinstance(db, SQLiteBackend):
+            await db.apply_changes([record], [], namespace_revision=(namespace, revision))
+        else:
+            await db.upsert(record, generation=revision)
+        return record
 
     async def recall(
         self,
@@ -80,8 +140,13 @@ class Memory:
         memory_type: MemoryType | None = None,
         *,
         threshold: float = 0.3,
+        relevance_filter: Callable[[str, list[str]], Awaitable[list[bool]]] | None = None,
     ) -> list[Hit]:
-        """Return at most top_k positive matches across all eligible kinds."""
+        """Rank up to top_k matches, optionally filtering the shortlist.
+
+        The async filter receives the query and ranked texts. Return one boolean
+        per text in order. Rejected hits are not replaced. Errors propagate.
+        """
         if memory_type is not None and memory_type not in get_args(MemoryType):
             raise ValueError("Unknown memory type")
         filters = snapshot_scope(namespace, metadata)
@@ -96,7 +161,17 @@ class Memory:
         )
         query = Query(namespace, text, await self._vector(text), filters, memory_type, top_k)
         records = await self._db.candidates(query)
-        return await asyncio.to_thread(rank, query, records, threshold)
+        hits = await asyncio.to_thread(rank, query, records, threshold)
+        if relevance_filter is None or not hits:
+            return hits
+        keep = await relevance_filter(text, [hit.content for hit in hits])
+        if (
+            not isinstance(keep, list)
+            or len(keep) != len(hits)
+            or not all(isinstance(flag, bool) for flag in keep)
+        ):
+            raise ValueError("relevance_filter must return one boolean per hit")
+        return [hit for hit, accepted in zip(hits, keep) if accepted]
 
     async def get(self, namespace: str, memory_id: str) -> Record | None:
         """Read one stored snapshot by the id returned from remember."""
@@ -110,3 +185,11 @@ class Memory:
     async def forget(self, namespace: str, memory_id: str) -> None:
         """Remove a record from active recall. A backend may retain audit history."""
         await self._db.delete(require_text(namespace, "namespace"), require_text(memory_id, "id"))
+
+    async def purge_namespace(self, namespace: str) -> None:
+        """Erase an entire namespace, including retained history and conversation context."""
+        require_text(namespace, "namespace")
+        purge = getattr(self._db, "purge_namespace", None)
+        if purge is None:
+            raise NotImplementedError("Storage backend does not support namespace erasure")
+        await purge(namespace)

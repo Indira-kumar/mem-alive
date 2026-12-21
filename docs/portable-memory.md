@@ -1,6 +1,6 @@
 # Portable memory and migration
 
-Use [Memory](../packages/mem-alive/README.md) when your application chooses
+Use [Memory](api.md) when your application chooses
 what to remember. Use the [conversation integration](integrations.md) for
 turn extraction, summaries, entities and the existing MCP and HTTP tools.
 
@@ -24,7 +24,7 @@ truncating can still miss valid hits. Apply `Query.matches` before pruning.
 | Implicit semantic replacement | Give successive values the same key, such as `key="primary-db"`. Preserve independent observations by omitting it. |
 | Per-store budget, optional `None` | Omit the argument for five results or pass a nonnegative integer. Zero skips the search. |
 | Raw records from recall | Read `Hit.content`, `Hit.score`, `Hit.source` and `Hit.media_type`. Use `get` for a stored snapshot. |
-| Backend-specific vector search | Implement `candidates(query)` alongside scoped get, upsert and delete. Existing raw `search` calls remain available on both bundled backends. |
+| Backend-specific vector search | Implement `candidates(query)` alongside scoped get, upsert and delete. Existing raw `search` calls remain available on RAM and SQLite. |
 | Eager provider dependencies | Install `mem-alive[ollama]` for the HTTP embedder or `mem-alive[agent]` for conversation extraction. The MCP and API extras include the conversation dependencies. |
 
 ## Ownership and failure behavior
@@ -37,8 +37,9 @@ write wins. Replays can refresh timestamps and add SQLite history even when
 the number of active records stays the same. Preserve the original event time
 with `occurred_at` when replaying an episode.
 
-With `Memory`, a procedure is a rule the host chose to store. The client does not certify that
-the steps worked. Unkeyed corrections coexist until the host explicitly
+Use `remember` for rules supplied by the host. To track independently checked
+results, see [procedure outcomes](api.md#procedure-outcomes).
+Unkeyed corrections coexist until the host explicitly
 removes or replaces a record. Unsupported media, invalid embeddings and failed
 extractors propagate before the write. SQLite commits one record atomically.
 Cancellation during a worker-thread commit can arrive after the write succeeds.
@@ -53,7 +54,7 @@ Records without source fields read as plain text. Use the original provider for 
 cannot identify a model. Lexical databases reserve dimension zero. Changing
 the embedding space requires reindexing in a separate database. Do not write
 a new-format database with an older client. Deletion removes active records
-but retains SQLite audit payloads. Store only information you can retain.
+but retains SQLite audit payloads. See [namespace erasure](erasure.md) to reset a complete scope.
 
 ## Ranking
 
@@ -64,20 +65,21 @@ Vector search uses cosine similarity. Scores must be positive and reach
 `threshold` (default 0.3). On ties, procedures get credit for matching query
 terms, then newer observations precede older ones. The ID breaks remaining
 ties. Calibrate thresholds against each model and domain before relying on
-abstention. Both local adapters scan eligible records, with no approximate
-index or inference-time reranker.
+abstention. RAM and SQLite scan eligible records. The optional
+[LanceDB backend](indexed.md) narrows vector candidates before ranking.
+[Relevance filtering](retrieval.md) can drop shortlisted hits after ranking.
 
 ## Verification on 2026-12-21
 
 | Behavior | Evidence |
 | --- | --- |
-| Offline checks | Python 3.11.16, 3.12.14, 3.13.13 and 3.14.11 each passed 208 tests, Ruff, ty, all six offline evals and the release dry run. |
+| Offline checks | Python 3.11.16 and 3.14.11 each passed 264 tests, Ruff, ty, all seven offline evals and the release dry run. |
 | Global ranking, isolation, retention and keyed replacement | `evals.core --strict` passed 7/7 with fixed vectors. The previous baseline was 5/7. The version scenario now explicitly keys the two writes. |
-| Offline media, file input, filters, replay, deletion and restart | `evals.portable` passed 11/11 in SQLite, including a fixture captioner. |
+| Offline media, file input, filters, replay, deletion and restart | `evals.portable` passed 13/13 in SQLite, including a fixture captioner and verified procedure outcomes. |
 | Live paraphrases and abstention | `evals.portable --live` passed 9/9 with local Ollama `embeddinggemma:latest` (85462619ee72), threshold 0.3 and top-1 queries for all three types. |
-| Conversation integration | The scripted lifecycle passed 9/9. SQLite passed 11/11, hybrid ranking 5/5 and MCP/HTTP 9/9. |
+| Conversation integration | The scripted lifecycle passed 14/14. SQLite passed 12/12, hybrid ranking 5/5 and MCP/HTTP 9/9. |
 | Upgrade | Verified opening earlier SQLite databases, retaining records and audit history, and reasserting a retired value. |
-| Distribution | The [release dry run](../evals/release_workflow.py) built both archives and ran the offline eval from an isolated wheel. |
+| Distribution | The [release dry run](../evals/release_workflow.py) built both archives and ran the offline portable eval and both README examples from an isolated wheel. |
 
 ### Live repeatability
 
@@ -109,8 +111,9 @@ guarantee about unseen wording, languages or models.
 
 Run the [development commands](../README.md#development) and [eval commands](../evals/README.md)
 to reproduce these checks. The travel example is a small end-to-end probe.
-The held-out retrieval corpus, advanced evidence and procedure contracts,
-and paired coding-agent study remain separate.
+See separate results for [retrieval](retrieval.md), [indexed searches](indexed.md)
+and [paired agent tasks](outcomes.md). The full event and evidence contract
+still needs a product adapter.
 
 ### Conversation corrections
 

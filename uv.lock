@@ -445,7 +445,7 @@ wheels = [
 
 [[package]]
 name = "mem-alive"
-version = "0.1.1"
+version = "0.2.0.dev0"
 source = { editable = "packages/mem-alive" }
 
 [package.optional-dependencies]
@@ -461,6 +461,7 @@ api = [
 ]
 lancedb = [
     { name = "lancedb" },
+    { name = "pyarrow" },
 ]
 mcp = [
     { name = "httpx" },
@@ -475,11 +476,12 @@ ollama = [
 requires-dist = [
     { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.115,<1" },
     { name = "httpx", marker = "extra == 'ollama'", specifier = ">=0.28.1" },
-    { name = "lancedb", marker = "extra == 'lancedb'" },
+    { name = "lancedb", marker = "extra == 'lancedb'", specifier = ">=0.37.1" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.12,<2" },
     { name = "mem-alive", extras = ["agent"], marker = "extra == 'api'", editable = "packages/mem-alive" },
     { name = "mem-alive", extras = ["agent"], marker = "extra == 'mcp'", editable = "packages/mem-alive" },
     { name = "mem-alive", extras = ["ollama"], marker = "extra == 'agent'", editable = "packages/mem-alive" },
+    { name = "pyarrow", marker = "extra == 'lancedb'", specifier = ">=16" },
     { name = "simplemma", marker = "extra == 'agent'", specifier = ">=1.1,<2" },
     { name = "uvicorn", marker = "extra == 'api'", specifier = ">=0.30,<1" },
 ]

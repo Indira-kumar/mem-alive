@@ -3,6 +3,10 @@ from typing import Protocol
 from ..schema.memory_schema import Memory, Query
 
 
+class ConcurrentWriteError(RuntimeError):
+    """The namespace or record changed before this write could commit."""
+
+
 class StorageBackend(Protocol):
     """Store snapshots by (namespace, id). Reads return detached values."""
 

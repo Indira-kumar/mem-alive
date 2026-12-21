@@ -1,6 +1,7 @@
 from .backend.in_memory_backend import InMemoryBackend
+from .backend.lancedb_backend import LanceDBBackend
 from .backend.sqlite_backend import SQLiteBackend
-from .backend.storage_backend_interface import StorageBackend
+from .backend.storage_backend_interface import ConcurrentWriteError, StorageBackend
 from .core.agent_memory import AgentMemory
 from .core.memory import Memory
 from .embedding.embedding_provider import EmbeddingProvider
@@ -20,7 +21,9 @@ __all__ = [
     "AgentMemory",
     "SQLiteBackend",
     "InMemoryBackend",
+    "LanceDBBackend",
     "StorageBackend",
+    "ConcurrentWriteError",
     "EmbeddingProvider",
     "LocalEmbeddingProvider",
 ]

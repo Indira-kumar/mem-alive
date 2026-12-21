@@ -96,7 +96,32 @@ async def exercise(path: Path, embeddings: LocalEmbeddingProvider | None) -> dic
             )
             manual = await memory.remember("procedural", "lee", await Source.from_file(file))
             checks["long-note"] = [h.id for h in await memory.recall("lee", "customs")] == [manual]
-        return checks
+            steps = "Restart a stalled worker and verify the queue drains."
+            first = await memory.record_outcome(
+                "ops", "worker", steps, attempt_id="1", success=True
+            )
+            replay = await memory.record_outcome(
+                "ops", "worker", steps, attempt_id="1", success=True
+            )
+            checks["procedure-candidate"] = (
+                first is not None
+                and first == replay
+                and first.metadata["status"] == "candidate"
+                and not await memory.recall("ops", "worker", {"status": "established"})
+            )
+
+    if embeddings is None:
+        async with SQLiteBackend(path) as reopened:
+            memory = Memory(db=reopened)
+            await memory.record_outcome("ops", "worker", steps, attempt_id="2", success=True)
+            await memory.record_outcome("ops", "worker", steps, attempt_id="3", success=False)
+            hits = await memory.recall("ops", "queue", {"status": "established"})
+            checks["procedure-evidence"] = (
+                len(hits) == 1
+                and hits[0].content == steps
+                and hits[0].metadata["attempts"] == {"1": True, "2": True, "3": False}
+            )
+    return checks
 
 
 async def run(live: bool = False) -> dict[str, bool]:
