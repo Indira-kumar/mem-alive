@@ -326,3 +326,128 @@ async def test_repeat_explicit_change_and_quoted_multiword_values(memory):
     changed = await add(message)
     assert changed["memory"]["content"] == 'Our office is in "San Jose".'
     assert await add(message) == {"event": "NONE", "memory": changed["memory"]}
+
+
+async def test_reported_speech_preserves_speaker_work_and_history_after_restart(tmp_path):
+    path = tmp_path / "travel.db"
+    inference = ScriptedInference()
+    inference.extract = AsyncMock(
+        side_effect=[
+            ["The user lives in Rome."],
+            ["The user states they live in Rome."],
+            ["The user states they work in Rome."],
+            ["The user now lives in Lima."],
+            ["The user lives in Lima."],
+        ]
+    )
+    async with AgentMemory(SQLiteBackend(path), FixedEmbedding(), inference) as client:
+
+        async def say(text):
+            (event,) = await client.add([{"role": "user", "content": text}], "travel")
+            return event
+
+        await say("I live in Rome.")
+        old = await say("We live in Rome.")
+        await say("We work in Rome.")
+        current = await say("We now live in Lima instead of Rome.")
+        assert await say("We live in Lima.") == {"event": "NONE", "memory": current["memory"]}
+
+    async with AgentMemory(SQLiteBackend(path), FixedEmbedding(), inference) as reopened:
+        hits = await reopened.search("Where do we live?", "travel")
+        assert {hit["content"] for hit in hits} == {
+            "I live in Rome.",
+            "We live in Lima.",
+            "We work in Rome.",
+        }
+        history = await reopened.history(old["memory"]["id"], "travel")
+        assert [h["event"] for h in history] == ["ADD", "UPDATE"]
+        assert history[-1]["after"]["superseded"]
+
+
+@pytest.mark.parametrize("place", ["Oslo", "Paris"])
+async def test_move_requires_unambiguous_home_in_exact_scope(memory, place):
+    async def say(text, metadata):
+        return await memory.add([{"role": "user", "content": text}], "x", metadata)
+
+    await say("I live in Oslo.", {"id": 1})
+    await say("I live in Paris.", {"id": 1})
+    await say("I live in Oslo.", {"id": True})
+    await say("I live in Oslo.", {"id": 1, "extra": 2})
+    memory.inference.extract = AsyncMock(return_value=["I live in Madrid."])
+    await say("I moved to Madrid yesterday.", {"id": 1})
+    assert all(not r["superseded"] for r in await memory.list("x"))
+    await say(f"I moved from {place} to Madrid.", {"id": 1})
+    retired = [r for r in await memory.list("x") if r["superseded"]]
+    assert len(retired) == 1 and retired[0]["content"] == f"I live in {place}."
+    assert retired[0]["metadata"].keys() == {"id"}
+    assert type(retired[0]["metadata"]["id"]) is int
+
+
+@pytest.mark.parametrize(
+    "text,extraction",
+    [
+        ("I moved to Slack.", "I moved to Slack."),
+        ("I moved to Berlin last week.", "I live in Boston."),
+        ("I moved to Berlin last week.", "I do not live in Berlin."),
+        ("I moved to Berlin temporarily.", "I live in Berlin."),
+        ("We moved to Berlin.", "We live in Berlin."),
+        ("I might move to Berlin.", "I live in Berlin."),
+        ("I moved to Berlin?", "I live in Berlin."),
+        ("I moved to Berlin last week.", "My colleague lives in Berlin."),
+    ],
+)
+async def test_unsupported_move_keeps_home(memory, text, extraction):
+    (home,) = await memory.add([{"role": "user", "content": "I live in Oslo."}], "x")
+    memory.inference.extract = AsyncMock(return_value=[extraction])
+    await memory.add([{"role": "user", "content": text}], "x")
+    assert await memory.get(home["memory"]["id"], "x") == home["memory"]
+
+
+async def test_switch_matches_subject_and_value_outside_recent_window(memory):
+    async def say(text):
+        return await memory.add([{"role": "user", "content": text}], "x")
+
+    await say("The production database is MySQL.")
+    await say("The staging database is MySQL.")
+    for i in range(12):
+        await say(f"Note {i}.")
+    memory.inference.extract = AsyncMock(
+        return_value=["The production database was switched from MySQL to PostgreSQL."]
+    )
+    change = "We switched the production database from MySQL to PostgreSQL."
+    (event,) = await say(change)
+    assert event["memory"]["content"] == "The production database is PostgreSQL."
+    assert await say(change) == [{"event": "NONE", "memory": event["memory"]}]
+    assert [r["content"] for r in await memory.list("x") if r["superseded"]] == [
+        "The production database is MySQL."
+    ]
+
+
+async def test_personal_location_queries_preserve_named_subjects_and_qualifiers(memory):
+    await memory.add([{"role": "user", "content": "We work in Oslo."}], "x")
+    memory.embeddings.embed = AsyncMock(return_value=[[1.0, 0.0]])
+    memory.inference.extract_entities = AsyncMock(return_value=[[]])
+    await memory.search("Where do we currently work?", "x")
+    memory.embeddings.embed.assert_awaited_once_with(["We work in"])
+    memory.inference.extract_entities.assert_not_awaited()
+    for question in ["Where do we work in winter?", "Where do I live with Sam?"]:
+        await memory.search(question, "x")
+        memory.embeddings.embed.assert_awaited_with([question])
+        memory.inference.extract_entities.assert_awaited_with([question])
+
+
+async def test_implicit_move_does_not_guess_between_simple_and_qualified_homes(memory):
+    for text in ["I live in Oslo.", "I live in New York during summer."]:
+        await memory.add([{"role": "user", "content": text}], "x")
+    memory.inference.extract = AsyncMock(return_value=["I live in Paris."])
+    await memory.add([{"role": "user", "content": "I moved to Paris."}], "x")
+    assert all(not record["superseded"] for record in await memory.list("x"))
+
+
+async def test_preference_correction_preserves_the_original_speaker(memory):
+    memory.inference.extract = AsyncMock(
+        side_effect=[["The user prefers tea."], ["The user prefers coffee."]]
+    )
+    await memory.add([{"role": "user", "content": "I prefer tea."}], "x")
+    await memory.add([{"role": "user", "content": "I prefer coffee rather than tea."}], "x")
+    assert [h["content"] for h in await memory.search("drink", "x")] == ["I prefer coffee."]

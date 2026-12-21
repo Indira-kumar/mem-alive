@@ -22,10 +22,10 @@ from ..inference.provider import (
     validate_summary,
     validate_text,
 )
-from ..retrieval import lemmas, rerank
+from ..retrieval import lemmas, location_query, rerank
 from ..schema.memory_schema import Memory as Record
 from ..schema.memory_schema import require_text, snapshot_scope
-from .reconciliation import reconcile
+from .reconciliation import location_statement, parse_change, reconcile
 
 
 def serialize(record: Record) -> dict:
@@ -89,23 +89,32 @@ class AgentMemory:
         self, messages: builtins.list[dict[str, str]], namespace: str, metadata: dict, summary: str
     ) -> tuple[builtins.list[str], builtins.list[Record], str]:
         flattened = "\n".join(message["content"] for message in messages)
-        # Bound only the retrieval window; extraction receives every input turn.
-        query_vector = (await self._embed([flattened[-MAX_TEXT_LENGTH:]]))[0]
-        relevant = await self.db.search(namespace, query_vector, {}, top_k=10)
-        recent = await self.db.recent_memories(namespace, limit=10)
+        source = flattened.strip() if len(messages) == 1 and messages[0]["role"] == "user" else ""
+        change = parse_change(source)
         context = {
-            "summary": summary,
-            "recent_messages": await self.db.recent_messages(namespace),
-            "relevant_memories": [r.memory.content for r in relevant],
-            "recent_memories": [r.content for r in recent],
             "current_date": datetime.now(timezone.utc).date().isoformat(),
             "conversation_date": metadata.get("conversation_date"),
         }
+        candidates = []
+        if change:
+            # Check ambiguity across the scope, even outside the model's context window.
+            candidates = await self.db.inferred_facts(namespace, metadata)
+            if change.relocation:
+                context["proposed_residence"] = change.current
+        elif not location_statement(source):
+            # Bound only the retrieval window; extraction receives every input turn.
+            query_vector = (await self._embed([flattened[-MAX_TEXT_LENGTH:]]))[0]
+            relevant = await self.db.search(namespace, query_vector, {}, top_k=10)
+            recent = await self.db.recent_memories(namespace, limit=10)
+            context.update(
+                summary=summary,
+                recent_messages=await self.db.recent_messages(namespace),
+                relevant_memories=[r.memory.content for r in relevant],
+                recent_memories=[r.content for r in recent],
+            )
         with provider_response("extraction"):
             facts = validate_facts(await self.inference.extract(messages, context=context))
-        facts, retired = reconcile(
-            messages, facts, recent + [hit.memory for hit in relevant], metadata
-        )
+        facts, retired = reconcile(source, facts, change, candidates)
         with provider_response("summary"):
             summary = validate_summary(await self.inference.summarize(summary, messages))
         return facts, retired, summary
@@ -193,11 +202,13 @@ class AgentMemory:
         _limit(limit)
         if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
             raise ValueError("threshold must be between 0 and 1")
+        location = location_query(query)
+        query = location or query
         vector = (await self._embed([query]))[0]
         candidates = await self.db.search(namespace, vector, filters, top_k=max(4 * limit, 60))
         if not candidates:
             return []
-        names = (await self._entities([query]))[0][:8]
+        names = [] if location else (await self._entities([query]))[0][:8]
         entity_hits = []
         if names:
             for entity_vector in await self._embed(names):

@@ -7,8 +7,8 @@ control over all three memory types, use [Memory](../README.md).
 Use a key when the host knows which value it is replacing, such as a
 customer's preferred seat. Omit the key for independent events. For free-form
 conversations, let the extractor propose observations without generating keys.
-The [local trials](portable-memory.md#verification-on-2026-12-21) cover two
-explicit changes. Other phrasings and models can produce different results.
+See the [correction trials](portable-memory.md#conversation-corrections).
+Other phrasings and models can produce different results.
 
 ## Run as an MCP server
 
@@ -104,15 +104,38 @@ first observation as superseded. Search still returns the work location.
 `get`, `list` and `history` preserve the prior observation for inspection.
 A subsequent “We live in Lima.” reuses the active ID.
 
-This changes the earlier additive behavior for a narrow set of English
-corrections. A single user turn must yield one fact and explicitly say
-“X instead of Y” or “X rather than Y”. Values can be single words or
-double-quoted phrases. The whole statement must match one prior inferred
-fact among the ten recent and ten most relevant candidates, with identical
-metadata. Ambiguity or unsupported phrasing leaves existing records active.
-Similarity alone cannot retire a record. Raw captures, direct writes, manual
-updates and legacy records without inference provenance stay under host
-control. Use `update` or `delete` for explicit changes by ID.
+A single user turn must yield one fact. The service checks these English forms.
+
+| User statement | Required prior observation | Current observation |
+| --- | --- | --- |
+| We now live in Lima instead of Rome. | We live in Rome. | We live in Lima. |
+| I prefer coffee rather than tea. | I prefer tea. | I prefer coffee. |
+| We switched the production database from MySQL to PostgreSQL. | The production database is MySQL. | The production database is PostgreSQL. |
+| I moved to Lima last week. | One unambiguous “I live in …” fact | I live in Lima. |
+
+Use single words or double-quoted phrases for values. Moves may specify
+the previous place with “from”. Without it, multiple possible homes prevent
+automatic retirement. A change of platform can sound like a move. The JSON
+provider classifies the destination before accepting a new home. Ambiguous
+names can still be misclassified. Custom extractors receive a
+`proposed_residence` in the context for these turns and must return a
+matching current residence to confirm it. Echoing the move leaves prior
+facts active.
+
+For recognized changes and simple first-person home and work statements,
+the extractor receives the current turn and dates without competing earlier
+claims. The service preserves the user's “I” or “we” when extraction agrees.
+It checks all active inferred facts in the namespace with identical metadata.
+The prior statement must match in full. Similarity alone cannot retire a
+record. Simple questions like “Where do we live?” use the statement prefix
+“We live in” for search. Questions with additional names or qualifications
+use the original query.
+
+Raw captures, direct writes, manual updates and legacy records without
+inference provenance stay under host control. Existing databases are not
+rewritten. If a historical paraphrase lost the speaker, or extraction is
+ambiguous, inspect the active records and use `update` or `delete` by ID.
+Use a stable key with `Memory` when the host already knows the setting.
 
 Memories, entity links, context and history commit together after validation.
 Captures serialize within a namespace on one client. A concurrent change

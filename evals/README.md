@@ -95,7 +95,7 @@ These checks exercise the conversation path separately from portable recall.
 Run these with `uv run --package mem-alive --all-extras --group dev python -m`:
 
 - `evals.sqlite` covers eleven persistence, isolation, entity cleanup, audit, identity and concurrency checks.
-- `evals.agent_memory` runs nine conversation checks. Scripted inference is the default. Use `--live` for Ollama extraction and embeddings.
+- `evals.agent_memory` runs fourteen conversation checks, including home versus work, a move, a database switch and a platform change. Scripted inference is the default. Use `--live` for Ollama extraction and embeddings.
 - `evals.hybrid`: five ranking checks, including candidate boundaries and independently computed entity weights.
 - `evals.mcp`: nine real MCP SDK/HTTP protocol checks over persistent SQLite.
 

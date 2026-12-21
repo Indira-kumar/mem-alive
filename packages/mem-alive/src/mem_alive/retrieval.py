@@ -16,6 +16,15 @@ from .schema.memory_schema import SearchResult
 EntityHit = tuple[str, float, list[str]]
 
 
+def location_query(query: str) -> str | None:
+    """Match a speaker-only location question to its assertion without inventing entities."""
+    match = re.fullmatch(
+        r"where do (i|we) (?:currently |now )?(live|work)(?: now| currently)?[?]?",
+        query.strip().casefold(),
+    )
+    return f"{match[1].capitalize()} {match[2]} in" if match else None
+
+
 def lemmas(text: str) -> list[str]:
     """Lowercase and lemmatize English word tokens, retaining term frequency.
 
