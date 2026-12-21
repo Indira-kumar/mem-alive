@@ -26,9 +26,10 @@ _ENTITY_SCHEMA = {
     "required": ["entities"],
     "additionalProperties": False,
 }
+# Large maxLength values break Ollama grammar compilation. Enforce the bound in summarize.
 _SUMMARY_SCHEMA = {
     "type": "object",
-    "properties": {"summary": {"type": "string", "maxLength": MAX_TEXT_LENGTH}},
+    "properties": {"summary": {"type": "string"}},
     "required": ["summary"],
     "additionalProperties": False,
 }

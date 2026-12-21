@@ -165,7 +165,9 @@ async def test_summary_generation_uses_previous_summary_and_new_messages(summary
     messages = [{"role": "user", "content": "I maintain billing"}]
 
     def handle(request):
-        data = json.loads(json.loads(request.content)["messages"][1]["content"])
+        body = json.loads(request.content)
+        assert "maxLength" not in body["format"]["properties"]["summary"]
+        data = json.loads(body["messages"][1]["content"])
         assert data == {"previous_summary": "Alice writes Python", "messages": messages}
         return httpx.Response(200, json=ollama_body(json.dumps({"summary": summary})))
 
