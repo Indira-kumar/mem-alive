@@ -126,6 +126,7 @@ async def run(
         "model": model if live else None,
         "embedding_model": embedding_model if live else None,
         "temperature": 0 if live else None,
+        "think": False if live else None,
         "abstention_threshold": 0.3,
         "date": datetime.now(timezone.utc).isoformat(),
         "results": results,
