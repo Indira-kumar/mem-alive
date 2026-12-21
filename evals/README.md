@@ -5,10 +5,10 @@ These evals are the executable starting point for the [product contract](../docs
 | Layer | Corpus | Runner | Current status |
 | --- | --- | --- | --- |
 | Core recall | Seven fixed-vector probes | `python -m evals.core --strict` | Required for release. |
-| Portable client | Travel agent using SQLite across sessions | `python -m evals.portable` | Eleven offline checks. Add `--live` for nine with real embeddings. |
-| Future core contracts | Eleven event/evidence/state scenarios in `core_contracts.json` | `python -m evals.contracts RESULTS.json` | Scorer is ready; ingestion, evidence, inspect, and forget APIs do not exist yet. |
-| Retrieval quality | Seven held-out queries in `retrieval_cases.json` | `python -m evals.retrieval RESULTS.json` | Scorer is ready; a scoped retrieval adapter is needed. |
-| Coding agent outcome | Eight paired fresh-session scenarios in `coding_cases.json` | `python -m evals.coding RESULTS.json` | Scorer is ready; coding and host adapters plus task oracles are needed. |
+| Portable client | Travel agent using SQLite across sessions | `python -m evals.portable` | Thirteen offline checks including verified procedure outcomes. Add `--live` for nine with real embeddings. |
+| Future core contracts | Eleven event/evidence/state scenarios in `core_contracts.json` | `python -m evals.contracts RESULTS.json` | The portable client covers individual writes, outcome tracking and deletion. The full event and evidence contract is still open. |
+| Retrieval quality | Seven held-out queries in `retrieval_cases.json` | `python -m evals.retrieval RESULTS.json` | [Run the portable adapter](../docs/retrieval.md). |
+| Coding agent outcome | Eight paired fresh-session scenarios in `coding_cases.json` | `python -m evals.coding RESULTS.json` | [Run bounded workflow trials](../docs/outcomes.md). |
 
 The grader mutation tests run without models, services, or network:
 
@@ -24,7 +24,7 @@ uv run --locked --package mem-alive --group dev python -m evals.portable
 python evals/release_workflow.py
 ```
 
-Use `--strict` in automation. Without it the core runner prints diagnostics and can exit successfully when a probe fails. The release dry run builds distributions in a temporary checkout and executes the offline portable eval against an isolated wheel install.
+Use `--strict` in automation. Without it the core runner prints diagnostics and can exit successfully when a probe fails. The release dry run builds distributions in a temporary checkout and executes the offline portable eval and both README quickstarts against an isolated wheel install.
 
 With Ollama running locally and `embeddinggemma` installed, run
 `uv run --locked --package mem-alive --extra ollama python -m evals.portable --live`.
@@ -85,7 +85,10 @@ Coding run example (one pair; the full file needs one pair per case):
 
 The original client scored **5/7** on 2026-10-18. The rewrite retains the required and allowed texts and the same result budgets. The replacement scenario now supplies a shared `service-db` key on the two writes. Unkeyed writes deliberately coexist, even with identical vectors. The current **7/7** measures explicit replacement, compatible fact retention and global ranking. It does not measure contradiction inference.
 
-The eleven core contracts, seven retrieval cases, and eight coding cases are *not* product-pass claims. They are scored corpus contracts awaiting adapters and, for coding, independently runnable task oracles. Implement the generic event/evidence API first, then map its output into the core contract format. Add a retrieval adapter and run repeated local-model baselines before proposing thresholds. Add coding and host adapters before running the paired agent study. Report failures by capture, extraction, reconciliation, indexing, candidate generation, ranking, delivery, or agent use. Keep observed model/configuration and run variance with every live baseline.
+The eleven general event and evidence contracts still need a product adapter.
+The retrieval and paired task runners use the public client and separate scoring
+from the host. Run `python -m evals.indexed` for a deterministic comparison of
+scoped reads and exact-vector self matches in SQLite and LanceDB. Report failures by capture, extraction, reconciliation, indexing, candidate generation, ranking, delivery, or agent use. Keep observed model/configuration and run variance with every live baseline.
 
 ## Local agent memory candidate
 
@@ -94,7 +97,7 @@ These checks exercise the conversation path separately from portable recall.
 
 Run these with `uv run --package mem-alive --all-extras --group dev python -m`:
 
-- `evals.sqlite` covers eleven persistence, isolation, entity cleanup, audit, identity and concurrency checks.
+- `evals.sqlite` covers twelve erasure, persistence, isolation, entity cleanup, audit, identity and concurrency checks.
 - `evals.agent_memory` runs fourteen conversation checks, including home versus work, a move, a database switch and a platform change. Scripted inference is the default. Use `--live` for Ollama extraction and embeddings.
 - `evals.hybrid`: five ranking checks, including candidate boundaries and independently computed entity weights.
 - `evals.mcp`: nine real MCP SDK/HTTP protocol checks over persistent SQLite.
