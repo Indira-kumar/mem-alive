@@ -111,9 +111,37 @@ and `Query` types.
 | `candidates(query)` | Return a list of eligible snapshots. Filter with `query.matches(record)` before applying any candidate budget. |
 
 An index can use `query.vector` and `query.text` to narrow the pool. The client
-reranks it and applies one global limit. Both built-in stores scan exactly.
-The `lancedb` extra installs the third-party client only. Supply your own
-`StorageBackend` adapter to use it.
+reranks it and applies one global limit. RAM and SQLite scan exactly. For
+larger vector collections, install `mem-alive[lancedb]` and use the optional
+[LanceDB backend](https://github.com/Indira-kumar/mem-alive/blob/main/docs/indexed.md).
+
+## Procedure outcomes
+
+Use `remember("procedural", ...)` for a rule you supply. To track how often
+a procedure actually worked, pass observed tool results to `record_outcome`
+with an independent attempt ID for each execution. Available in RAM and SQLite.
+
+```python
+from mem_alive import Memory
+
+async def after_check(memory: Memory, run_id: str, passed: bool):
+    await memory.record_outcome(
+        "shop", "queue-recovery-v1", "Restart a stalled worker and verify queue progress.",
+        attempt_id=run_id, success=passed,
+    )
+    return await memory.recall(
+        "shop", "stalled worker", {"status": "established"}, memory_type="procedural"
+    )
+```
+
+The first success creates a candidate. A second distinct success establishes
+it. Unfiltered recall includes candidates. Failures before the first success
+return `None`. Later failures remain visible in `metadata["attempts"]` without
+erasing prior evidence. The host verifies results and checks applicability.
+Reusing a recorded attempt ID with a different outcome raises `ValueError`. Use a
+new key for changed steps. The returned record ID works with `get` and `forget`.
+SQLite rejects a concurrent change with `ConcurrentWriteError`. Recheck the
+scope and the observation before retrying.
 
 ## Recall and lifecycle
 
@@ -122,14 +150,22 @@ The `lancedb` extra installs the third-party client only. Supply your own
 - `remember` returns the record ID. Unkeyed writes append. The same `key`
   replaces the whole record in one namespace and kind, including metadata.
   Supply a timezone-aware `occurred_at` for a past event.
-- `recall(namespace, search_query, metadata=None, top_k=5, memory_type=None, *, threshold=0.3)`
+- `recall(namespace, search_query, metadata=None, top_k=5, memory_type=None, *, threshold=0.3, relevance_filter=None)`
   returns scored hits with content, type, ID, namespace, timestamp,
   metadata, source and media type. Metadata filters require exact JSON
   values for every requested key. A zero budget returns an empty list.
 - Without embeddings, matching uses word overlap. With embeddings, the score
   is cosine similarity. Set a threshold appropriate to your data and model.
+- An optional async `relevance_filter(query, texts)` receives at most `top_k`
+  shortlisted texts and returns one boolean per text. See the
+  [filtering example](https://github.com/Indira-kumar/mem-alive/blob/main/docs/retrieval.md)
+  before sending memory content to a model.
 - `get(namespace, memory_id)` reads the stored snapshot. `forget(namespace, memory_id)`
   removes active data. SQLite keeps an audit history, including deleted text.
+- `purge_namespace(namespace)` permanently removes the entire scope from
+  RAM or SQLite, including history and conversation context. Authorize it in
+  the host. A namespace digest and counter remain. See
+  [retention limits](https://github.com/Indira-kumar/mem-alive/blob/main/docs/erasure.md).
 
 Back up older SQLite databases before opening them. Opening a version 1 or
 2 database upgrades its index to schema version 3. Older clients cannot
