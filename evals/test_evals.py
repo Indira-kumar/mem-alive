@@ -16,6 +16,7 @@ from evals.retrieval import summarize as summarize_retrieval
 
 def _gold_contract_run(case: dict) -> dict:
     """Build a fully linked adapter result to test the scorer in isolation."""
+
     def make_output(expect: dict) -> dict:
         """Create concrete evidence IDs from a checkpoint's gold sources."""
         evidence = {}
@@ -95,25 +96,10 @@ def test_core_probe_corpus_and_grader_rejects_wrong_context():
         assert bad.context_precision < good.context_precision or not case.required
 
 
-async def test_current_core_probe_run_reports_gaps_without_relabeling_them():
-    """Keep existing passes visible while allowing known product gaps to improve."""
+async def test_all_core_probes_pass():
     results = await run()
     assert len(results) == len(probes())
-    assert all(
-        result.passed
-        for result in results
-        if result.name
-        in {
-            "namespace-isolation",
-            "metadata-isolation",
-            "semantic-version-visibility",
-            "episodes-remain-distinct",
-            "unrelated-query-abstains",
-        }
-    )
-    for result in results:
-        if not result.passed:
-            assert result.missing or result.unexpected or result.limit_exceeded
+    assert all(result.passed for result in results), [r for r in results if not r.passed]
 
 
 def test_core_contracts_cover_product_invariants_and_pass_gold_outputs():
@@ -279,3 +265,61 @@ def test_held_out_retrieval_grader_catches_near_match_and_scope_leak():
     assert not scores["exact-entity-and-path"].passed
     assert not scores["irrelevant-near-match-abstains"].passed
     assert scores["irrelevant-near-match-abstains"].wrong_memory_count == 1
+
+
+@pytest.mark.parametrize("defect", ["negation", "stale", "missing-event"])
+async def test_conversation_grader_rejects_false_positives(tmp_path, defect):
+    from mem_alive import AgentMemory, SQLiteBackend
+
+    from evals.agent_memory import (
+        CORRECTION,
+        CURRENT,
+        INITIAL,
+        FixedEmbedding,
+        ScriptedInference,
+        evaluate,
+    )
+
+    class FaultyInference(ScriptedInference):
+        async def extract(self, messages, *, context=None):
+            if defect == "negation" and messages[0]["content"] == CORRECTION:
+                return ["The billing service never uses PostgreSQL. SQLite remains primary."]
+            return await super().extract(messages, context=context)
+
+    class FaultyMemory(AgentMemory):
+        async def search(self, query, namespace, *args, **kwargs):
+            hits = await super().search(query, namespace, *args, **kwargs)
+            if defect == "stale" and namespace == "billing" and hits:
+                hits.extend(r for r in await self.list(namespace) if r["content"] == INITIAL)
+            return hits
+
+        async def add(self, messages, namespace, *args, **kwargs):
+            events = await super().add(messages, namespace, *args, **kwargs)
+            if defect == "missing-event" and messages[0]["content"] == CURRENT:
+                return []
+            return events
+
+    async with FaultyMemory(
+        SQLiteBackend(tmp_path / "broken.db"), FixedEmbedding(), FaultyInference()
+    ) as broken:
+        scores = await evaluate(broken)
+    expected = {
+        "negation": "correction-preserves-history",
+        "stale": "current-answer",
+        "missing-event": "duplicate-noop",
+    }
+    assert not scores[expected[defect]]
+
+
+async def test_live_gate_keeps_earlier_failures_and_runs_every_trial(monkeypatch, capsys):
+    from unittest.mock import AsyncMock
+
+    from evals import live
+
+    portable = AsyncMock(return_value={"retrieval": True})
+    conversation = AsyncMock(side_effect=[{"passed": False}, {"passed": True}])
+    monkeypatch.setattr(live.portable, "run", portable)
+    monkeypatch.setattr(live.agent_memory, "run", conversation)
+    assert not await live.run(["model"], 2)
+    assert portable.await_count == conversation.await_count == 2
+    assert len(capsys.readouterr().out.splitlines()) == 4

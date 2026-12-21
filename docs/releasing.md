@@ -13,7 +13,7 @@ The environment name and trusted publisher fields must match the workflow exactl
 
 1. Merge the intended code into `main`.
 2. Open **Actions → Publish to PyPI → Run workflow**. Select `main` and enter a new [PEP 440](https://packaging.python.org/en/latest/specifications/version-specifiers/) version, for example `0.1.2`.
-3. The build job runs the test, lint, and type gates, changes the version in its checkout, and builds a wheel and source distribution. The `pypi` environment then gates the separate publish job, which uploads those exact artifacts using GitHub OIDC.
+3. The build job runs the test, lint, and type gates, changes the version in its checkout, and builds a wheel and source distribution. It installs the resulting wheel in an isolated environment and runs the offline portable eval before uploading either artifact. The `pypi` environment then gates the separate publish job, which uploads those exact artifacts using GitHub OIDC.
 4. Confirm the new version on [PyPI](https://pypi.org/project/mem-alive/). PyPI will reject an already published version; use a new version for each release.
 
 Only dispatches from `main` can publish. The release uses the current `main` HEAD at checkout time. To verify the version selection and artifacts locally without publishing, run `UV_CACHE_DIR=/tmp/mem-alive-uv-cache python evals/release_workflow.py`.

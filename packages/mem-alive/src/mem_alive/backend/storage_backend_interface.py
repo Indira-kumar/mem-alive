@@ -1,23 +1,19 @@
-from abc import ABC, abstractmethod
+from typing import Protocol
 
-from ..schema.memory_schema import Memory, SearchResult
+from ..schema.memory_schema import Memory, Query
 
 
-class StorageBackend(ABC):
-    @abstractmethod
-    async def search(
-        self, namespace: str, vector: list[float], metadata: dict, top_k: int = 50
-    ) -> list[SearchResult]:
-        pass
+class StorageBackend(Protocol):
+    """Store snapshots by (namespace, id). Reads return detached values."""
 
-    @abstractmethod
-    async def get_memory_by_id(self, namespace: str, id: str) -> Memory | None:
-        pass
-
-    @abstractmethod
     async def upsert(self, memory: Memory) -> None:
-        pass
+        """Atomically insert or replace a single record."""
+        ...
 
-    @abstractmethod
-    async def delete(self, namespace: str, id: str):
-        pass
+    async def candidates(self, query: Query) -> list[Memory]:
+        """Scope before truncation. Exact stores return all eligible records."""
+        ...
+
+    async def get_memory_by_id(self, namespace: str, id: str) -> Memory | None: ...
+
+    async def delete(self, namespace: str, id: str) -> None: ...

@@ -1,4 +1,6 @@
+import asyncio
 import hashlib
+from unittest.mock import AsyncMock
 
 import pytest
 from mem_alive.backend.sqlite_backend import SQLiteBackend
@@ -153,3 +155,174 @@ async def test_updated_content_deduplicates_to_existing_id(memory):
     assert duplicate[0]["memory"]["id"] == id
     assert len(await memory.list("project")) == 1
     assert [item["event"] for item in await memory.history(id, "project")] == ["ADD", "UPDATE"]
+
+
+async def test_explicit_correction_preserves_history_and_supports_reversal(memory):
+    async def say(text):
+        return (await memory.add([{"role": "user", "content": text}], "travel"))[0]
+
+    first = await say("We live in Rome.")
+    await say("We work in Rome.")
+    changed = await say("We now live in Lima instead of Rome.")
+    assert changed["memory"]["content"] == "We live in Lima."
+    repeated = await say("We live in Lima.")
+    assert repeated == {"event": "NONE", "memory": changed["memory"]}
+    old_id = first["memory"]["id"]
+    assert (await memory.get(old_id, "travel"))["superseded"]
+    assert [h["event"] for h in await memory.history(old_id, "travel")] == ["ADD", "UPDATE"]
+    assert {r["content"] for r in await memory.search("location", "travel")} == {
+        "We live in Lima.",
+        "We work in Rome.",
+    }
+    assert not (await say("We live in Rome."))["memory"]["superseded"]
+
+
+@pytest.mark.parametrize(
+    "role,text",
+    [
+        ("assistant", "We live in Lima instead of Rome."),
+        ("user", "We do not live in Lima instead of Rome."),
+        ("user", "Should we live in Lima instead of Rome?"),
+        ("user", "We work in Lima instead of Rome."),
+        ("user", "We live in Lima instead of Rome during winter."),
+        ("user", "We live in Lima."),
+    ],
+)
+async def test_unsupported_change_cannot_retire_an_observation(memory, role, text):
+    (first,) = await memory.add([{"role": "user", "content": "We live in Rome."}], "travel")
+    await memory.add([{"role": role, "content": text}], "travel")
+    assert not (await memory.get(first["memory"]["id"], "travel"))["superseded"]
+
+
+async def test_exact_namespace_and_raw_input_are_shared_with_portable_client(memory):
+    from mem_alive import Memory
+
+    portable = Memory(memory.embeddings, memory.db)
+    (event,) = await memory.add([{"role": "user", "content": "  raw  "}], " user ", infer=False)
+    identifier = event["memory"]["id"]
+    assert await memory.list("user") == []
+    assert await portable.get("user", identifier) is None
+    record = await portable.get(" user ", identifier)
+    assert record is not None and record.content == "  raw  "
+    await memory.delete(identifier, "user")
+    assert (await memory.get(identifier, " user "))["namespace"] == " user "
+
+
+async def test_slow_provider_does_not_block_other_namespaces_or_see_caller_mutations(memory):
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    class WaitingEmbedding(FixedEmbedding):
+        async def embed(self, texts):
+            if texts == ["original"]:
+                started.set()
+                await resume.wait()
+            return await super().embed(texts)
+
+    memory.embeddings = WaitingEmbedding()
+    messages = [{"role": "user", "content": "original"}]
+    metadata = {"nested": {"tags": ["one"]}}
+    async with asyncio.TaskGroup() as tasks:
+        pending = tasks.create_task(memory.add(messages, "slow", metadata))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2)
+            messages[0]["content"] = "changed"
+            metadata["nested"]["tags"].append("two")
+            await asyncio.wait_for(memory.add(messages, "other", infer=False), timeout=2)
+        finally:
+            resume.set()
+    stored = pending.result()[0]["memory"]
+    assert stored["metadata"] == {"nested": {"tags": ["one"]}}
+    assert stored["content"] == "original"
+    assert await memory.db.recent_messages("slow") == [{"role": "user", "content": "original"}]
+
+
+@pytest.mark.parametrize("metadata", [[], {1: "label"}, {"nested": (1, 2)}, {"n": float("nan")}])
+async def test_invalid_metadata_rejected_before_inference(memory, metadata):
+    with pytest.raises(ValueError):
+        await memory.add([{"role": "user", "content": "test"}], "x", metadata)
+    assert not memory.inference.contexts
+    with pytest.raises(ValueError):
+        await memory.search("test", "x", metadata=metadata)
+
+
+@pytest.mark.parametrize(
+    "method,result",
+    [
+        ("extract", "Redis"),
+        ("extract", [{}]),
+        ("extract", ["a" * 16001]),
+        ("extract_entities", ["Redis"]),
+        ("extract_entities", [["x"] * 21]),
+        ("summarize", None),
+        ("summarize", "a" * 16001),
+    ],
+)
+async def test_malformed_custom_provider_is_atomic(memory, method, result):
+    setattr(memory.inference, method, AsyncMock(return_value=result))
+    with pytest.raises(ValueError):
+        await memory.add([{"role": "user", "content": "fact"}], "x")
+    assert await memory.db.revision("x") == 0
+
+
+async def test_extraction_cannot_contradict_user_or_change_other_metadata(memory):
+    (original,) = await memory.add(
+        [{"role": "user", "content": "We live in Rome."}], "x", {"id": 1}
+    )
+    message = [{"role": "user", "content": "We live in Lima instead of Rome."}]
+    await memory.add(message, "x", {"id": True})
+    memory.inference.extract = AsyncMock(return_value=["We do not live in Lima."])
+    await memory.add(message, "x", {"id": 1})
+    assert not (await memory.get(original["memory"]["id"], "x"))["superseded"]
+
+
+async def test_failed_correction_rolls_back_original_and_context(memory):
+    await memory.add([{"role": "user", "content": "We live in Rome."}], "x")
+    before = await memory.list("x")
+    memory.inference.extract_entities = AsyncMock(return_value=[])
+    with pytest.raises(ValueError):
+        await memory.add([{"role": "user", "content": "We live in Lima instead of Rome."}], "x")
+    assert await memory.list("x") == before
+    assert len(await memory.db.recent_messages("x")) == 1
+
+
+async def test_conversation_cannot_retire_raw_capture(memory):
+    (first,) = await memory.add([{"role": "user", "content": "We live in Rome."}], "x", infer=False)
+    await memory.add([{"role": "user", "content": "We live in Lima instead of Rome."}], "x")
+    assert not (await memory.get(first["memory"]["id"], "x"))["superseded"]
+
+
+async def test_corrected_text_present_in_another_scope_remains_recallable_in_both(memory):
+    async def say(text, staff):
+        (event,) = await memory.add(
+            [{"role": "user", "content": text}], "x", {"staff": staff, "region": "Québec"}
+        )
+        return event
+
+    other = await say("We live in Lima.", 1)
+    await say("We live in Rome.", True)
+    changed = await say("We now live in Lima instead of Rome.", True)
+    assert changed["event"] == "ADD"
+    assert changed["memory"]["id"] != other["memory"]["id"]
+    for staff in (1, True):
+        hits = await memory.search("location", "x", metadata={"staff": staff})
+        assert [hit["content"] for hit in hits] == ["We live in Lima."]
+        assert (await say("We live in Lima.", staff))["event"] == "NONE"
+
+
+@pytest.mark.parametrize("prefix", ["We do not use", "If we use", "We never use"])
+async def test_qualified_prior_is_not_an_unconditional_change(memory, prefix):
+    (original,) = await memory.add([{"role": "user", "content": f"{prefix} tea."}], "x")
+    await memory.add([{"role": "user", "content": f"{prefix} water rather than tea."}], "x")
+    assert not (await memory.get(original["memory"]["id"], "x"))["superseded"]
+
+
+async def test_repeat_explicit_change_and_quoted_multiword_values(memory):
+    async def add(text):
+        (event,) = await memory.add([{"role": "user", "content": text}], "x")
+        return event
+
+    await add('Our office is in "New York".')
+    message = 'Our office is in "San Jose" rather than "New York".'
+    changed = await add(message)
+    assert changed["memory"]["content"] == 'Our office is in "San Jose".'
+    assert await add(message) == {"event": "NONE", "memory": changed["memory"]}

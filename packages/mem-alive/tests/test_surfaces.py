@@ -172,3 +172,36 @@ async def test_http_invalid_search_returns_validation_error(memory):
         memory.search.side_effect = ValueError("query must be nonempty text")
         response = await client.post("/memories/search", json={"query": " "})
         assert response.status_code == 422
+
+
+async def test_http_upstream_and_duplicate_errors_are_classified_without_leaking_content(tmp_path):
+    pytest.importorskip("fastapi")
+    from mem_alive import AgentMemory, SQLiteBackend
+
+    embeddings, inference = AsyncMock(), AsyncMock()
+    embeddings.embed.return_value = [[1.0]]
+    inference.extract_entities.return_value = [[]]
+    service = AgentMemory(SQLiteBackend(tmp_path / "memory.db"), embeddings, inference)
+    app = create_app(service, "scope")
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        for text in ("first", "second"):
+            response = await client.post(
+                "/memories",
+                json={
+                    "messages": [{"role": "user", "content": text}],
+                    "infer": False,
+                },
+            )
+            assert response.status_code == 200
+        url = "/memories/" + response.json()[0]["memory"]["id"]
+        duplicate = await client.patch(url, json={"content": "first"})
+        assert duplicate.status_code == 409
+        for error in (KeyError("private"), ValueError("private"), httpx.ReadTimeout("private")):
+            embeddings.embed.side_effect = error
+            result = await client.patch(url, json={"content": "updated"})
+            assert result.status_code == 502
+            assert "private" not in result.text
+        assert (await client.get(url)).json()["content"] == "second"

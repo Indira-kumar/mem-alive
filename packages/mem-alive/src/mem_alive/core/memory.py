@@ -1,41 +1,112 @@
-import asyncio
+"""One async write and retrieval path for all memory types."""
 
+import asyncio
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import get_args
+from uuid import uuid4
+
+from ..backend.in_memory_backend import InMemoryBackend
 from ..backend.storage_backend_interface import StorageBackend
-from ..embedding.embedding_provider import EmbeddingProvider
-from ..schema.memory_schema import Memory as MemoryRecord
-from ..store.episodic_store import EpisodicStore
-from ..store.procedural_store import ProceduralStore
-from ..store.semantic_store import SemanticStore
+from ..embedding.embedding_provider import EmbeddingProvider, validate_vectors
+from ..schema.memory_schema import Hit, MemoryType, Query, require_text, snapshot_scope
+from ..schema.memory_schema import Memory as Record
+from ..sources import Extractor, Source, extract
+from .ranking import rank
 
 
 class Memory:
-    def __init__(self, embedding_provider: EmbeddingProvider, db: StorageBackend):
-        self._stores = {
-            "procedural": ProceduralStore(db=db, embedding_provider=embedding_provider),
-            "semantic": SemanticStore(db=db, embedding_provider=embedding_provider),
-            "episodic": EpisodicStore(db=db, embedding_provider=embedding_provider),
-        }
+    """Portable, scoped memory. Injected storage and embedding clients are caller-owned."""
+
+    def __init__(
+        self,
+        embedding_provider: EmbeddingProvider | None = None,
+        db: StorageBackend | None = None,
+        *,
+        extractors: Mapping[str, Extractor] | None = None,
+    ) -> None:
+        self._db = db if db is not None else InMemoryBackend()
+        self._embeddings = embedding_provider
+        self._extractors = {kind.lower(): fn for kind, fn in (extractors or {}).items()}
+
+    async def _content(self, source: Source) -> str:
+        return require_text(await extract(source, self._extractors), "extracted text")
+
+    async def _vector(self, text: str) -> list[float] | None:
+        if self._embeddings is None:
+            return None
+        return validate_vectors(await self._embeddings.embed([text]), 1)[0]
+
+    async def remember(
+        self,
+        memory_type: MemoryType,
+        namespace: str,
+        fact: str | Source,
+        metadata: dict | None = None,
+        *,
+        key: str | None = None,
+        occurred_at: datetime | None = None,
+    ) -> str:
+        """Append a memory, or replace a caller-keyed slot within its namespace and kind."""
+        if memory_type not in get_args(MemoryType):
+            raise ValueError("Unknown memory type")
+        attributes = snapshot_scope(namespace, metadata)
+        identifier = str(uuid4()) if key is None else f"{memory_type}:{require_text(key, 'key')}"
+        timestamp = occurred_at if occurred_at is not None else datetime.now(UTC)
+        if not isinstance(timestamp, datetime) or timestamp.utcoffset() is None:
+            raise ValueError("occurred_at must be timezone-aware")
+        source = fact if isinstance(fact, Source) else Source(fact)
+        content = await self._content(source)
+        record = Record(
+            id=identifier,
+            content=content,
+            vector=await self._vector(content),
+            metadata=attributes,
+            memory_type=memory_type,
+            namespace=namespace,
+            created_at=timestamp,
+            source=source.uri,
+            media_type=source.media_type.lower(),
+        )
+        await self._db.upsert(record)
+        return identifier
 
     async def recall(
         self,
         namespace: str,
-        search_query: str,
-        metadata: dict,
-        top_k: int | None = None,
-        memory_type: str | None = None,
-    ) -> list[MemoryRecord]:
-        metadata = metadata or {}
-        if memory_type:
-            return await self._stores[memory_type].recall(
-                namespace=namespace, search_query=search_query, metadata=metadata, top_k=top_k
-            )
-        results = await asyncio.gather(
-            *(
-                store.recall(namespace, search_query, metadata, top_k)
-                for store in self._stores.values()
-            )
+        search_query: str | Source,
+        metadata: dict | None = None,
+        top_k: int = 5,
+        memory_type: MemoryType | None = None,
+        *,
+        threshold: float = 0.3,
+    ) -> list[Hit]:
+        """Return at most top_k positive matches across all eligible kinds."""
+        if memory_type is not None and memory_type not in get_args(MemoryType):
+            raise ValueError("Unknown memory type")
+        filters = snapshot_scope(namespace, metadata)
+        if type(top_k) is not int or top_k < 0:
+            raise ValueError("top_k must be a nonnegative integer")
+        if type(threshold) not in (float, int) or not 0 <= threshold <= 1:
+            raise ValueError("threshold must be between 0 and 1")
+        if not top_k:
+            return []
+        text = await self._content(
+            search_query if isinstance(search_query, Source) else Source(search_query)
         )
-        return [m for group in results for m in group]
+        query = Query(namespace, text, await self._vector(text), filters, memory_type, top_k)
+        records = await self._db.candidates(query)
+        return await asyncio.to_thread(rank, query, records, threshold)
 
-    async def remember(self, memory_type: str, namespace: str, fact: str, metadata: dict) -> None:
-        await self._stores[memory_type].remember(namespace=namespace, fact=fact, metadata=metadata)
+    async def get(self, namespace: str, memory_id: str) -> Record | None:
+        """Read one stored snapshot by the id returned from remember."""
+        record = await self._db.get_memory_by_id(
+            require_text(namespace, "namespace"), require_text(memory_id, "id")
+        )
+        if record is None or record.namespace != namespace or record.id != memory_id:
+            return None
+        return record
+
+    async def forget(self, namespace: str, memory_id: str) -> None:
+        """Remove a record from active recall. A backend may retain audit history."""
+        await self._db.delete(require_text(namespace, "namespace"), require_text(memory_id, "id"))

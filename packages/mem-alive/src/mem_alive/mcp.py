@@ -87,12 +87,12 @@ def create_server(memory: AgentMemory, namespace: str) -> FastMCP:
 
 def main() -> None:
     """Run local memory tools over stdio without writing logs to stdout."""
-    from .runtime import build_memory
+    from .runtime import DEFAULT_MODEL, build_memory
 
     parser = argparse.ArgumentParser(description="Local persistent memory MCP server")
     parser.add_argument("--db", required=True, help="Path to the local SQLite database")
     parser.add_argument("--namespace", required=True, help="Fixed project or agent scope")
-    parser.add_argument("--model", default="qwen3:8b", help="Ollama inference model")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="Ollama inference model")
     parser.add_argument("--embedding-model", default="embeddinggemma")
     parser.add_argument("--base-url", default="http://localhost:11434")
     args = parser.parse_args()

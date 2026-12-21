@@ -41,3 +41,27 @@ async def test_malformed_vectors_cannot_reach_storage(vectors):
         provider = LocalEmbeddingProvider(client=client)
         with pytest.raises(ValueError):
             await provider.embed(["one fact"])
+
+
+@pytest.mark.parametrize("body", [{}, [], {"error": "private input"}])
+async def test_invalid_embedding_envelope_raises_value_error(body):
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    ) as client:
+        with pytest.raises(ValueError, match="embedding"):
+            await LocalEmbeddingProvider(client=client).embed(["example"])
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"base_url": "invalid"},
+        {"model": " "},
+        {"timeout": 0},
+        {"timeout": float("nan")},
+        {"timeout": True},
+    ],
+)
+def test_invalid_embedding_configuration(config):
+    with pytest.raises(ValueError):
+        LocalEmbeddingProvider(**config)

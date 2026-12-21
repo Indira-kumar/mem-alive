@@ -1,11 +1,15 @@
-import math
+from __future__ import annotations
 
-import httpx
+from typing import TYPE_CHECKING, Self
 
-from .embedding_provider import EmbeddingProvider
+from ..inference.provider import validate_endpoint
+from .embedding_provider import validate_vectors
+
+if TYPE_CHECKING:
+    import httpx
 
 
-class LocalEmbeddingProvider(EmbeddingProvider):
+class LocalEmbeddingProvider:
     """Ollama embeddings with explicit timeouts and validated model responses."""
 
     def __init__(
@@ -15,34 +19,34 @@ class LocalEmbeddingProvider(EmbeddingProvider):
         timeout: float = 120,
         client: httpx.AsyncClient | None = None,
     ):
+        import httpx
+
+        validate_endpoint(base_url, model, timeout)
+        self.timeout = timeout
         self.url = base_url
         self.model = model
         self._owns_client = client is None
-        self.client = client or httpx.AsyncClient(base_url=base_url, timeout=timeout)
+        self.client = client or httpx.AsyncClient()
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
         response = await self.client.post(
-            f"{self.url.rstrip('/')}/api/embed", json={"model": self.model, "input": texts}
+            f"{self.url.rstrip('/')}/api/embed",
+            json={"model": self.model, "input": texts},
+            timeout=self.timeout,
         )
         response.raise_for_status()
-        vectors = response.json()["embeddings"]
-        if not isinstance(vectors, list) or len(vectors) != len(texts):
-            raise ValueError("embedding response does not match input count")
-        dimension = None
-        for vector in vectors:
-            if not isinstance(vector, list) or not vector:
-                raise ValueError("embedding vectors must be nonempty lists")
-            if any(
-                isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
-                for v in vector
-            ) or not any(vector):
-                raise ValueError("embedding vectors must be finite and nonzero")
-            if dimension is not None and dimension != len(vector):
-                raise ValueError("embedding dimensions differ")
-            dimension = len(vector)
-        return vectors
+        body = response.json()
+        if not isinstance(body, dict) or "embeddings" not in body:
+            raise ValueError("Invalid embedding response")
+        return validate_vectors(body["embeddings"], len(texts))
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *args) -> None:
+        await self.aclose()
 
     async def aclose(self):
         if self._owns_client:

@@ -26,12 +26,19 @@ def evaluate() -> None:
         'test "$RELEASE_REF" = refs/heads/main',
         'uv version --package mem-alive --frozen "$RELEASE_VERSION"',
         "uv build --package mem-alive --no-sources",
+        "bash scripts/verify.sh",
+        "uv run --no-project --isolated --offline --with dist/*.whl python -I evals/portable.py",
         "needs: build",
         "environment: pypi",
         "id-token: write",
         "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1",
     ):
         assert requirement in workflow, f"Release workflow is missing: {requirement}"
+
+    assert workflow.index("--with dist/*.whl") < workflow.index("actions/upload-artifact@")
+    checks = (ROOT / "scripts/verify.sh").read_text()
+    for module in ("core --strict", "portable", "sqlite", "agent_memory", "hybrid", "mcp"):
+        assert f"python -m evals.{module}" in checks, f"Missing eval: {module}"
 
     with tempfile.TemporaryDirectory() as temporary_dir:
         checkout = Path(temporary_dir)
@@ -54,8 +61,8 @@ def evaluate() -> None:
         build = run("uv", "build", "--package", "mem-alive", "--no-sources", cwd=checkout)
         assert build.returncode == 0, build.stderr
         distributions = checkout / "dist"
-        wheel, = distributions.glob("*.whl")
-        source, = distributions.glob("*.tar.gz")
+        (wheel,) = distributions.glob("*.whl")
+        (source,) = distributions.glob("*.tar.gz")
 
         with zipfile.ZipFile(wheel) as archive:
             (metadata_name,) = (
@@ -64,8 +71,25 @@ def evaluate() -> None:
             wheel_metadata = BytesParser().parsebytes(archive.read(metadata_name))
             assert wheel_metadata["Name"] == "mem-alive"
             assert wheel_metadata["Version"] == VERSION
+            assert "mem_alive/py.typed" in archive.namelist()
+            assert all("extra ==" in dep for dep in wheel_metadata.get_all("Requires-Dist", []))
             source_file = package / "src/mem_alive/core/memory.py"
             assert archive.read("mem_alive/core/memory.py") == source_file.read_bytes()
+
+        smoke = run(
+            "uv",
+            "run",
+            "--no-project",
+            "--isolated",
+            "--offline",
+            "--with",
+            str(wheel),
+            "python",
+            "-I",
+            str(ROOT / "evals/portable.py"),
+            cwd=checkout,
+        )
+        assert smoke.returncode == 0, smoke.stdout + smoke.stderr
 
         with tarfile.open(source, "r:gz") as archive:
             (project_file,) = (
@@ -76,7 +100,9 @@ def evaluate() -> None:
             source_metadata = tomllib.loads(project_content.read().decode())
             assert source_metadata["project"]["version"] == VERSION
 
-    print(f"PASS: invalid version rejected; both distributions contain mem-alive {VERSION}")
+    print(
+        f"PASS: invalid version rejected, both distributions verified, {VERSION} wheel eval passed"
+    )
 
 
 if __name__ == "__main__":

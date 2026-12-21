@@ -165,11 +165,11 @@ async def test_namespace_revision_survives_restart_and_failed_batch(tmp_path):
 def test_future_schema_version_is_rejected_without_changes(tmp_path):
     path = tmp_path / "memory.db"
     with sqlite3.connect(path) as db:
-        db.execute("PRAGMA user_version=3")
+        db.execute("PRAGMA user_version=4")
     with pytest.raises(ValueError, match="schema version"):
         SQLiteBackend(path)
     with sqlite3.connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
         assert db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == []
 
 
@@ -297,7 +297,7 @@ async def test_v1_database_migrates_without_losing_history_or_dimension(tmp_path
         with pytest.raises(ValueError, match="dimension"):
             await db.upsert(memory(vector=[1, 0, 0]))
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 async def test_invalid_context_and_entities_do_not_write(tmp_path):
@@ -381,3 +381,50 @@ async def test_legacy_database_model_can_be_explicitly_bound_once(tmp_path):
         assert await db.get_memory_by_id("project", "m") is not None
     with pytest.raises(ValueError, match="model differs"):
         SQLiteBackend(path, embedding_model="another-model")
+
+
+async def test_ambiguous_entity_ownership_rejects_entire_batch(tmp_path):
+    async with SQLiteBackend(tmp_path / "db") as db:
+        with pytest.raises(ValueError, match="one upserted"):
+            await db.apply_changes(
+                [memory(), memory(namespace="other")], [], entities={"m": [("private", [1, 0])]}
+            )
+        assert await db.list_memories("project") == []
+        assert await db.entity_search("other", [1, 0]) == []
+
+
+async def test_replacement_clears_links_and_retired_rows_do_not_consume_limits(tmp_path):
+    async with SQLiteBackend(tmp_path / "db") as db:
+        await db.apply_changes([memory()], [], entities={"m": [("PostgreSQL", [1, 0])]})
+        await db.upsert(replace(memory(), content="Use SQLite", vector=[0, 1]))
+        assert await db.entity_search("project", [1, 0]) == []
+        await db.apply_changes(
+            [memory("a", superseded=True)], [], entities={"a": [("obsolete", [1, 0])]}
+        )
+        assert [r.memory.id for r in await db.search("project", [1, 0], {}, 1)] == ["m"]
+        assert [r.id for r in await db.recent_memories("project", 1)] == ["m"]
+        assert await db.entity_search("project", [1, 0]) == []
+        assert len(await db.list_memories("project")) == 2
+
+
+async def test_v2_retired_hash_is_inspectable_and_does_not_block_reassertion(tmp_path):
+    path = tmp_path / "memory.db"
+    retired = memory("old", content_hash="digest", superseded=True)
+    with sqlite3.connect(path) as connection:
+        connection.executescript("""
+            CREATE TABLE memories(namespace TEXT,id TEXT,payload TEXT,PRIMARY KEY(namespace,id));
+            CREATE UNIQUE INDEX memory_content_hash ON memories
+                (namespace,json_extract(payload, '$.content_hash'))
+                WHERE json_extract(payload, '$.content_hash') != '';
+            PRAGMA user_version=2;
+        """)
+        connection.execute(
+            "INSERT INTO memories VALUES ('project','old',?)", (SQLiteBackend._encode(retired),)
+        )
+    active = replace(retired, id="new", superseded=False)
+    async with SQLiteBackend(path) as db:
+        assert await db.find_by_hash("project", "digest") is None
+        await db.upsert(active)
+    async with SQLiteBackend(path) as db:
+        assert await db.get_memory_by_id("project", "old") == retired
+        assert await db.find_by_hash("project", "digest") == active

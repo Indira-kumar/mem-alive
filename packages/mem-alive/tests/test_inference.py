@@ -33,6 +33,7 @@ async def test_ollama_extraction_uses_context_and_structured_requests():
         assert requests[0]["format"]["required"] == ["facts"]
         assert requests[0]["options"]["temperature"] == 0
         assert requests[0]["stream"] is False
+        assert requests[0]["think"] is False
         supplied = json.loads(requests[0]["messages"][1]["content"])
         assert supplied["context"] == context
         await provider.aclose()
@@ -135,7 +136,10 @@ async def test_invalid_inputs_do_not_call_model(messages):
 
 async def test_entities_are_aligned_and_deduplicated():
     def handle(request):
-        data = json.loads(json.loads(request.content)["messages"][1]["content"])
+        body = json.loads(request.content)
+        groups = body["format"]["properties"]["entities"]
+        assert groups["minItems"] == groups["maxItems"] == 2
+        data = json.loads(body["messages"][1]["content"])
         assert data == {"texts": ["Alice uses Redis", "No named subject"]}
         return httpx.Response(200, json=ollama_body('{"entities":[["Alice","Redis","Alice"],[]]}'))
 
@@ -165,7 +169,9 @@ async def test_summary_generation_uses_previous_summary_and_new_messages(summary
     messages = [{"role": "user", "content": "I maintain billing"}]
 
     def handle(request):
-        data = json.loads(json.loads(request.content)["messages"][1]["content"])
+        body = json.loads(request.content)
+        assert "maxLength" not in body["format"]["properties"]["summary"]
+        data = json.loads(body["messages"][1]["content"])
         assert data == {"previous_summary": "Alice writes Python", "messages": messages}
         return httpx.Response(200, json=ollama_body(json.dumps({"summary": summary})))
 

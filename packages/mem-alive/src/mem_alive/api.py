@@ -18,11 +18,13 @@ def create_app(memory: "AgentMemory", namespace: str) -> "FastAPI":
     """
     from importlib.metadata import version
 
+    import httpx
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import JSONResponse
     from pydantic import BaseModel, ConfigDict, Field
 
     from .backend.sqlite_backend import ConcurrentWriteError
+    from .inference.provider import ProviderError
 
     if not namespace.strip():
         raise ValueError("namespace must not be empty")
@@ -59,41 +61,45 @@ def create_app(memory: "AgentMemory", namespace: str) -> "FastAPI":
             status_code=409, content={"detail": "Memory changed; retry the operation"}
         )
 
+    @app.exception_handler(sqlite3.IntegrityError)
+    async def duplicate(request, exc):
+        return JSONResponse(status_code=409, content={"detail": "Memory already exists"})
+
+    @app.exception_handler(ProviderError)
+    @app.exception_handler(httpx.HTTPError)
+    async def provider_failure(request, exc):
+        return JSONResponse(status_code=502, content={"detail": "Memory provider failed"})
+
+    @app.exception_handler(ValueError)
+    async def invalid_input(request, exc):
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+
     @app.exception_handler(sqlite3.Error)
     async def storage_unavailable(request, exc):
         return JSONResponse(status_code=503, content={"detail": "Memory storage unavailable"})
 
     @app.post("/memories")
     async def add_memories(payload: AddRequest) -> list[dict]:
-        try:
-            return await memory.add(
-                payload.messages,
-                namespace=namespace,
-                metadata=payload.metadata,
-                infer=payload.infer,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return await memory.add(
+            payload.messages,
+            namespace=namespace,
+            metadata=payload.metadata,
+            infer=payload.infer,
+        )
 
     @app.post("/memories/search")
     async def search_memories(payload: SearchRequest) -> list[dict]:
-        try:
-            return await memory.search(
-                payload.query,
-                namespace=namespace,
-                limit=payload.limit,
-                metadata=payload.metadata,
-                threshold=payload.threshold,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return await memory.search(
+            payload.query,
+            namespace=namespace,
+            limit=payload.limit,
+            metadata=payload.metadata,
+            threshold=payload.threshold,
+        )
 
     @app.get("/memories")
     async def list_memories(limit: int = 100, offset: int = 0) -> list[dict]:
-        try:
-            return await memory.list(namespace=namespace, limit=limit, offset=offset)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return await memory.list(namespace=namespace, limit=limit, offset=offset)
 
     @app.get("/memories/{memory_id}")
     async def get_memory(memory_id: str) -> dict:
@@ -108,8 +114,6 @@ def create_app(memory: "AgentMemory", namespace: str) -> "FastAPI":
             return await memory.update(memory_id, payload.content, namespace=namespace)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Memory not found") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.delete("/memories/{memory_id}", status_code=204)
     async def delete_memory(memory_id: str) -> None:

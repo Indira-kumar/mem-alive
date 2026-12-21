@@ -9,18 +9,17 @@ import asyncio
 import json
 from dataclasses import asdict, dataclass, field
 
-from mem_alive.backend.in_memory_backend import InMemoryBackend
-from mem_alive.core.memory import Memory
-from mem_alive.embedding.embedding_provider import EmbeddingProvider
+from mem_alive import Memory, MemoryType
 
 
 @dataclass(frozen=True)
 class Seed:
-    memory_type: str
+    memory_type: MemoryType
     content: str
     vector: tuple[float, ...]
     namespace: str = "project-a"
     metadata: dict[str, str] = field(default_factory=dict)
+    key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -36,7 +35,7 @@ class Probe:
     max_results: int | None = None
     namespace: str = "project-a"
     metadata: dict[str, str] = field(default_factory=dict)
-    memory_type: str | None = None
+    memory_type: MemoryType | None = None
     top_k: int = 5
 
 
@@ -53,7 +52,7 @@ class Result:
     limit_exceeded: bool
 
 
-class FixedEmbedding(EmbeddingProvider):
+class FixedEmbedding:
     def __init__(self, vectors: dict[str, tuple[float, ...]]):
         """Pin vectors so probes measure memory policy independently of models."""
         self.vectors = vectors
@@ -68,7 +67,7 @@ B = (0.0, 1.0, 0.0)
 
 
 def probes() -> tuple[Probe, ...]:
-    """Gold behavior, including known gaps in the current implementation."""
+    """Gold behavior, including an explicit key for the replacement case."""
     return (
         Probe(
             "namespace-isolation",
@@ -99,8 +98,8 @@ def probes() -> tuple[Probe, ...]:
             "semantic-version-visibility",
             "versioning",
             (
-                Seed("semantic", "The service uses MySQL", A),
-                Seed("semantic", "The service uses PostgreSQL", A),
+                Seed("semantic", "The service uses MySQL", A, key="service-db"),
+                Seed("semantic", "The service uses PostgreSQL", A, key="service-db"),
             ),
             "Which database does the service use now?",
             A,
@@ -171,9 +170,11 @@ async def evaluate(probe: Probe) -> Result:
     """Seed an isolated client and score one public recall call."""
     vectors = {seed.content: seed.vector for seed in probe.seeds}
     vectors[probe.query] = probe.query_vector
-    memory = Memory(FixedEmbedding(vectors), InMemoryBackend())
+    memory = Memory(FixedEmbedding(vectors))
     for seed in probe.seeds:
-        await memory.remember(seed.memory_type, seed.namespace, seed.content, seed.metadata)
+        await memory.remember(
+            seed.memory_type, seed.namespace, seed.content, seed.metadata, key=seed.key
+        )
     hits = await memory.recall(
         namespace=probe.namespace,
         search_query=probe.query,

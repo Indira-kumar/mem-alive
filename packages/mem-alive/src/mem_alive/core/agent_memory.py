@@ -5,17 +5,27 @@ from __future__ import annotations
 import asyncio
 import builtins
 import hashlib
-import json
-import math
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from ..backend.sqlite_backend import SQLiteBackend
-from ..embedding.embedding_provider import EmbeddingProvider
-from ..inference import InferenceProvider
+from ..embedding.embedding_provider import EmbeddingProvider, validate_vectors
+from ..inference.provider import (
+    MAX_TEXT_LENGTH,
+    InferenceProvider,
+    provider_response,
+    validate_entities,
+    validate_facts,
+    validate_messages,
+    validate_summary,
+    validate_text,
+)
 from ..retrieval import lemmas, rerank
 from ..schema.memory_schema import Memory as Record
+from ..schema.memory_schema import require_text, snapshot_scope
+from .reconciliation import reconcile
 
 
 def serialize(record: Record) -> dict:
@@ -27,12 +37,6 @@ def serialize(record: Record) -> dict:
     return result
 
 
-def _text(value: str, name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} must be nonempty text")
-    return value.strip()
-
-
 def _limit(value: int, maximum: int = 1000) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
         raise ValueError(f"limit must be between 1 and {maximum}")
@@ -42,8 +46,8 @@ class AgentMemory:
     """Async application API shared by Python, MCP, and HTTP adapters.
 
     SQLite owns atomic persistence and history. Inference is an injected policy.
-    Recent context and entity links persist
-    across sessions; retrieval only reranks semantic candidates.
+    Recent context and entity links persist across sessions. Retrieval only
+    reranks semantic candidates.
     Separate instances may race: stale updates fail rather than overwrite data.
     """
 
@@ -56,37 +60,55 @@ class AgentMemory:
         self.db = db
         self.embeddings = embedding_provider
         self.inference = inference
-        self._write_lock = asyncio.Lock()
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    def _write_lock(self, namespace: str) -> asyncio.Lock:
+        return self._locks.setdefault(namespace, asyncio.Lock())
 
     async def _embed(self, texts: builtins.list[str]) -> builtins.list[builtins.list[float]]:
-        vectors = await self.embeddings.embed(texts)
-        if len(vectors) != len(texts):
-            raise ValueError("embedding provider returned the wrong number of vectors")
-        dimension = len(vectors[0]) if vectors else 0
-        for vector in vectors:
-            if (
-                not dimension
-                or len(vector) != dimension
-                or not all(math.isfinite(v) for v in vector)
-                or not any(vector)
-            ):
-                raise ValueError("embedding provider returned invalid vectors")
-        return vectors
+        with provider_response("embedding"):
+            return validate_vectors(await self.embeddings.embed(texts), len(texts))
+
+    async def _entities(self, texts: builtins.list[str]) -> builtins.list[builtins.list[str]]:
+        with provider_response("entity extraction"):
+            return validate_entities(await self.inference.extract_entities(texts), len(texts))
 
     async def _entity_links(self, records: builtins.list[Record]) -> dict:
         if not records:
             return {}
-        groups = await self.inference.extract_entities([record.content for record in records])
-        if len(groups) != len(records):
-            raise ValueError("entity extraction response does not match memories")
-        groups = [[_text(name, "entity") for name in group] for group in groups]
+        groups = await self._entities([record.content for record in records])
         names = list(dict.fromkeys(name for group in groups for name in group))
         vectors = await self._embed(names) if names else []
         by_name = dict(zip(names, vectors))
         return {
-            record.id: [(name, by_name[name]) for name in dict.fromkeys(group)]
+            record.id: [(name, by_name[name]) for name in group]
             for record, group in zip(records, groups)
         }
+
+    async def _extract(
+        self, messages: builtins.list[dict[str, str]], namespace: str, metadata: dict, summary: str
+    ) -> tuple[builtins.list[str], builtins.list[Record], str]:
+        flattened = "\n".join(message["content"] for message in messages)
+        # Bound only the retrieval window; extraction receives every input turn.
+        query_vector = (await self._embed([flattened[-MAX_TEXT_LENGTH:]]))[0]
+        relevant = await self.db.search(namespace, query_vector, {}, top_k=10)
+        recent = await self.db.recent_memories(namespace, limit=10)
+        context = {
+            "summary": summary,
+            "recent_messages": await self.db.recent_messages(namespace),
+            "relevant_memories": [r.memory.content for r in relevant],
+            "recent_memories": [r.content for r in recent],
+            "current_date": datetime.now(timezone.utc).date().isoformat(),
+            "conversation_date": metadata.get("conversation_date"),
+        }
+        with provider_response("extraction"):
+            facts = validate_facts(await self.inference.extract(messages, context=context))
+        facts, retired = reconcile(
+            messages, facts, recent + [hit.memory for hit in relevant], metadata
+        )
+        with provider_response("summary"):
+            summary = validate_summary(await self.inference.summarize(summary, messages))
+        return facts, retired, summary
 
     async def add(
         self,
@@ -97,57 +119,30 @@ class AgentMemory:
     ) -> builtins.list[dict]:
         """Extract with recent context, deduplicate exact text, atomically add facts.
 
-        New facts accumulate, including corrections. Use update/delete for explicit
-        changes. infer=False stores raw text without any language-model calls.
+        Unambiguous explicit corrections supersede the old fact without erasing it.
+        infer=False stores raw text without any language-model calls.
         """
-        namespace = _text(namespace, "namespace")
-        if not isinstance(messages, list) or not 1 <= len(messages) <= 100:
-            raise ValueError("messages must contain between 1 and 100 turns")
-        for message in messages:
-            if (
-                not isinstance(message, dict)
-                or set(message) != {"role", "content"}
-                or message.get("role") not in {"user", "assistant", "system", "tool"}
-            ):
-                raise ValueError("each message needs a supported role and content")
-            _text(message["content"], "message content")
+        metadata = snapshot_scope(namespace, metadata)
         if not isinstance(infer, bool):
             raise ValueError("infer must be a boolean")
-        metadata = dict(metadata or {})
-        # Validate JSON before model work; caller metadata never owns internal fields.
-        json.dumps(metadata, allow_nan=False)
-        async with self._write_lock:
+        validate_messages(messages, infer=infer)
+        messages = [message.copy() for message in messages]
+        async with self._write_lock(namespace):
             revision = await self.db.revision(namespace)
             summary = await self.db.get_summary(namespace)
+            retired: builtins.list[Record] = []
             if infer:
-                flattened = "\n".join(message["content"] for message in messages)
-                # Bound only the retrieval window; extraction receives every input turn.
-                query_vector = (await self._embed([flattened[-16_000:]]))[0]
-                relevant = await self.db.search(namespace, query_vector, {}, top_k=10)
-                recent = await self.db.recent_memories(namespace, limit=10)
-                context = {
-                    "summary": summary,
-                    "recent_messages": await self.db.recent_messages(namespace),
-                    "relevant_memories": [
-                        r.memory.content for r in relevant if not r.memory.superseded
-                    ],
-                    "recent_memories": [r.content for r in recent],
-                    "current_date": datetime.now(timezone.utc).isoformat(),
-                    "conversation_date": metadata.get("conversation_date"),
-                }
-                facts = await self.inference.extract(messages, context=context)
-                summary = await self.inference.summarize(summary, messages)
+                facts, retired, summary = await self._extract(
+                    messages, namespace, metadata, summary
+                )
             else:
                 facts = [message["content"] for message in messages]
-            if len(facts) > 100:
-                raise ValueError("extraction exceeded 100 facts")
             writes: builtins.list[Record] = []
             events: builtins.list[dict] = []
-            # Exact wording, including whitespace, defines duplicate identity.
+            # Exact text and metadata define identity within a namespace.
             for fact in dict.fromkeys(facts):
-                _text(fact, "fact")
                 digest = hashlib.sha256(fact.encode()).hexdigest()
-                existing = await self.db.find_by_hash(namespace, digest)
+                existing = await self.db.find_by_hash(namespace, digest, metadata=metadata)
                 if existing is not None:
                     events.append({"event": "NONE", "memory": serialize(existing)})
                     continue
@@ -160,6 +155,7 @@ class AgentMemory:
                         metadata=metadata,
                         memory_type="semantic",
                         content_hash=digest,
+                        inferred=infer,
                         keywords=lemmas(fact),
                     )
                 )
@@ -168,8 +164,12 @@ class AgentMemory:
                 for record, vector in zip(writes, vectors):
                     record.vector = vector
             entities = await self._entity_links(writes) if infer else {}
+            superseded = [
+                replace(record, superseded=True, updated_at=datetime.now(timezone.utc))
+                for record in retired
+            ]
             await self.db.apply_changes(
-                writes,
+                superseded + writes,
                 [],
                 namespace_revision=(namespace, revision),
                 messages=messages,
@@ -188,22 +188,16 @@ class AgentMemory:
         threshold: float = 0.3,
     ) -> builtins.list[dict]:
         """Rerank max(4*K,60) semantic candidates with BM25 and entity boosts."""
-        namespace = _text(namespace, "namespace")
-        query = _text(query, "query")
+        filters = snapshot_scope(namespace, metadata)
+        validate_text(query, "query")
         _limit(limit)
-        if not math.isfinite(threshold) or not 0 <= threshold <= 1:
+        if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
             raise ValueError("threshold must be between 0 and 1")
         vector = (await self._embed([query]))[0]
-        candidates = await self.db.search(
-            namespace, vector, metadata or {}, top_k=max(4 * limit, 60)
-        )
-        candidates = [hit for hit in candidates if not hit.memory.superseded]
+        candidates = await self.db.search(namespace, vector, filters, top_k=max(4 * limit, 60))
         if not candidates:
             return []
-        groups = await self.inference.extract_entities([query])
-        if len(groups) != 1:
-            raise ValueError("query entity response must contain one group")
-        names = list(dict.fromkeys(_text(name, "query entity") for name in groups[0]))[:8]
+        names = (await self._entities([query]))[0][:8]
         entity_hits = []
         if names:
             for entity_vector in await self._embed(names):
@@ -216,7 +210,7 @@ class AgentMemory:
         ][:limit]
 
     async def get(self, memory_id: str, namespace: str) -> dict | None:
-        record = await self.db.get_memory_by_id(_text(namespace, "namespace"), memory_id)
+        record = await self.db.get_memory_by_id(require_text(namespace, "namespace"), memory_id)
         return serialize(record) if record else None
 
     async def list(
@@ -230,14 +224,14 @@ class AgentMemory:
         return [
             serialize(record)
             for record in await self.db.list_memories(
-                _text(namespace, "namespace"), metadata=metadata, limit=limit, offset=offset
+                namespace, metadata=snapshot_scope(namespace, metadata), limit=limit, offset=offset
             )
         ]
 
     async def update(self, memory_id: str, content: str, namespace: str) -> dict:
-        namespace = _text(namespace, "namespace")
-        content = _text(content, "content")
-        async with self._write_lock:
+        namespace = require_text(namespace, "namespace")
+        validate_text(content, "content")
+        async with self._write_lock(namespace):
             record = await self.db.get_memory_by_id(namespace, memory_id)
             if record is None:
                 raise KeyError(memory_id)
@@ -246,6 +240,7 @@ class AgentMemory:
                 record,
                 content=content,
                 vector=vector,
+                inferred=False,
                 content_hash=hashlib.sha256(content.encode()).hexdigest(),
                 keywords=lemmas(content),
                 updated_at=datetime.now(timezone.utc),
@@ -255,10 +250,10 @@ class AgentMemory:
             return serialize(updated)
 
     async def delete(self, memory_id: str, namespace: str) -> None:
-        await self.db.delete(_text(namespace, "namespace"), memory_id)
+        await self.db.delete(require_text(namespace, "namespace"), memory_id)
 
     async def history(self, memory_id: str, namespace: str) -> builtins.list[dict]:
-        return await self.db.history(_text(namespace, "namespace"), memory_id)
+        return await self.db.history(require_text(namespace, "namespace"), memory_id)
 
     async def aclose(self) -> None:
         try:
@@ -267,7 +262,9 @@ class AgentMemory:
                 await close()
         finally:
             try:
-                await self.embeddings.aclose()
+                close = getattr(self.embeddings, "aclose", None)
+                if close:
+                    await close()
             finally:
                 await self.db.aclose()
 
