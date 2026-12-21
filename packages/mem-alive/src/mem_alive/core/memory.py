@@ -5,6 +5,7 @@ import heapq
 import json
 import math
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import get_args
 from uuid import uuid4
@@ -14,6 +15,7 @@ from ..backend.storage_backend_interface import StorageBackend
 from ..embedding.embedding_provider import EmbeddingProvider, unit, validate_vectors
 from ..schema.memory_schema import Hit, MemoryType, Query
 from ..schema.memory_schema import Memory as Record
+from ..sources import Extractor, Source, extract
 
 
 def _text(value: str, name: str) -> str:
@@ -67,6 +69,8 @@ def _rank(query: Query, records: list[Record], threshold: float) -> list[Hit]:
                 record.metadata,
                 record.created_at,
                 min(score, 1.0),
+                record.source,
+                record.media_type,
             )
         )
 
@@ -84,9 +88,15 @@ class Memory:
         self,
         embedding_provider: EmbeddingProvider | None = None,
         db: StorageBackend | None = None,
+        *,
+        extractors: Mapping[str, Extractor] | None = None,
     ) -> None:
         self._db = db if db is not None else InMemoryBackend()
         self._embeddings = embedding_provider
+        self._extractors = {kind.lower(): fn for kind, fn in (extractors or {}).items()}
+
+    async def _content(self, source: Source) -> str:
+        return _text(await extract(source, self._extractors), "extracted text")
 
     async def _vector(self, text: str) -> list[float] | None:
         if self._embeddings is None:
@@ -97,7 +107,7 @@ class Memory:
         self,
         memory_type: MemoryType,
         namespace: str,
-        fact: str,
+        fact: str | Source,
         metadata: dict | None = None,
         *,
         key: str | None = None,
@@ -107,11 +117,12 @@ class Memory:
         if memory_type not in get_args(MemoryType):
             raise ValueError("Unknown memory type")
         attributes = _scope(namespace, metadata)
-        content = _text(fact, "fact")
         identifier = str(uuid4()) if key is None else f"{memory_type}:{_text(key, 'key')}"
         timestamp = occurred_at if occurred_at is not None else datetime.now(UTC)
         if not isinstance(timestamp, datetime) or timestamp.utcoffset() is None:
             raise ValueError("occurred_at must be timezone-aware")
+        source = fact if isinstance(fact, Source) else Source(fact)
+        content = await self._content(source)
         record = Record(
             id=identifier,
             content=content,
@@ -120,6 +131,8 @@ class Memory:
             memory_type=memory_type,
             namespace=namespace,
             created_at=timestamp,
+            source=source.uri,
+            media_type=source.media_type.lower(),
         )
         await self._db.upsert(record)
         return identifier
@@ -127,7 +140,7 @@ class Memory:
     async def recall(
         self,
         namespace: str,
-        search_query: str,
+        search_query: str | Source,
         metadata: dict | None = None,
         top_k: int = 5,
         memory_type: MemoryType | None = None,
@@ -138,13 +151,15 @@ class Memory:
         if memory_type is not None and memory_type not in get_args(MemoryType):
             raise ValueError("Unknown memory type")
         filters = _scope(namespace, metadata)
-        text = _text(search_query, "search_query")
         if type(top_k) is not int or top_k < 0:
             raise ValueError("top_k must be a nonnegative integer")
         if type(threshold) not in (float, int) or not 0 <= threshold <= 1:
             raise ValueError("threshold must be between 0 and 1")
         if not top_k:
             return []
+        text = await self._content(
+            search_query if isinstance(search_query, Source) else Source(search_query)
+        )
         query = Query(namespace, text, await self._vector(text), filters, memory_type, top_k)
         records = await self._db.candidates(query)
         return await asyncio.to_thread(_rank, query, records, threshold)

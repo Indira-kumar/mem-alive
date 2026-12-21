@@ -32,6 +32,8 @@ class Memory:
     keywords: list[str] = field(default_factory=list)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    source: str | None = None
+    media_type: str = "text/plain"
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,8 @@ class Hit:
     metadata: dict
     created_at: datetime
     score: float
+    source: str | None
+    media_type: str
 
 
 @dataclass

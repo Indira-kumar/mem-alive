@@ -42,6 +42,8 @@ jobs:
           uv run --locked --package mem-alive --all-extras --group dev pytest -q
           uv run --locked --package mem-alive --all-extras --group dev ruff check .
           uv run --locked --package mem-alive --all-extras --group dev ty check
+          uv run --locked --package mem-alive --all-extras --group dev python -m evals.core --strict
+          uv run --locked --package mem-alive --all-extras --group dev python -m evals.portable
           uv run --locked --package mem-alive --all-extras --group dev python -m evals.sqlite
           uv run --locked --package mem-alive --all-extras --group dev python -m evals.agent_memory
           uv run --locked --package mem-alive --all-extras --group dev python -m evals.hybrid

@@ -7,10 +7,13 @@ from .embedding.embedding_provider import EmbeddingProvider
 from .embedding.local_embedding_provider import LocalEmbeddingProvider
 from .schema.memory_schema import Hit, MemoryType, Query
 from .schema.memory_schema import Memory as Record
+from .sources import Extractor, Source
 
 __all__ = [
     "Memory",
     "MemoryType",
+    "Source",
+    "Extractor",
     "Record",
     "Query",
     "Hit",
